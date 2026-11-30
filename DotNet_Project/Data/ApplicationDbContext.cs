@@ -25,6 +25,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<ActionItemCompletion> ActionItemCompletions => Set<ActionItemCompletion>();
     public DbSet<ActionPlanSuggestion> ActionPlanSuggestions => Set<ActionPlanSuggestion>();
     public DbSet<AIMemoryItem> AIMemoryItems => Set<AIMemoryItem>();
+    public DbSet<VoiceSession> VoiceSessions => Set<VoiceSession>();
+    public DbSet<VoiceSessionEvent> VoiceSessionEvents => Set<VoiceSessionEvent>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -197,6 +199,28 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             e.HasIndex(x => x.ExpiresAt);
             e.HasOne(x => x.ChildProfile).WithMany().HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne(x => x.ParentUser).WithMany().HasForeignKey(x => x.ParentUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<VoiceSession>(e =>
+        {
+            e.Property(x => x.SessionId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            e.Property(x => x.VoiceMode).HasMaxLength(30).IsRequired();
+            e.Property(x => x.PreferredLanguage).HasMaxLength(20).IsRequired();
+            e.Property(x => x.ConversationId).HasMaxLength(100).IsRequired();
+            e.Property(x => x.LiveKitRoomName).HasMaxLength(100).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            e.Property(x => x.MetadataJson).HasMaxLength(1000);
+            e.HasIndex(x => x.SessionId).IsUnique();
+            e.HasIndex(x => new { x.UserId, x.Status, x.StartedAt });
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.ChildProfile).WithMany().HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<VoiceSessionEvent>(e =>
+        {
+            e.Property(x => x.EventType).HasMaxLength(50).IsRequired();
+            e.Property(x => x.Metadata).HasMaxLength(500);
+            e.HasIndex(x => new { x.VoiceSessionId, x.OccurredAt });
+            e.HasOne(x => x.VoiceSession).WithMany(s => s.Events).HasForeignKey(x => x.VoiceSessionId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

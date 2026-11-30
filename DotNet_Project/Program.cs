@@ -1,7 +1,9 @@
+using DotNet_Project.Configuration;
 using DotNet_Project.Data;
 using DotNet_Project.Filters;
 using DotNet_Project.Models;
 using DotNet_Project.Services;
+using DotNet_Project.Services.Voice;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -111,6 +113,12 @@ builder.Services.AddHostedService<DailyWellbeingBackgroundService>();
 builder.Services.AddScoped<IAssessmentService, AssessmentService>();
 builder.Services.AddScoped<IChatService, ChatService>();
 builder.Services.AddScoped<IParentBuddyService, ParentBuddyService>();
+builder.Services.Configure<LiveKitOptions>(builder.Configuration.GetSection(LiveKitOptions.SectionName));
+builder.Services.AddScoped<ILiveKitTokenService, LiveKitTokenService>();
+builder.Services.AddScoped<IVoiceSafetyService, VoiceSafetyService>();
+builder.Services.AddScoped<IVoiceSessionService, VoiceSessionService>();
+builder.Services.AddScoped<IVoiceContextService, VoiceContextService>();
+builder.Services.AddScoped<IVoiceConversationService, VoiceConversationService>();
 builder.Services.AddScoped<IParentActivityService, ParentActivityService>();
 
 var app = builder.Build();
@@ -127,6 +135,21 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapStaticAssets();
 app.MapControllerRoute(name: "default", pattern: "{controller=Home}/{action=Index}/{id?}").WithStaticAssets();
+app.MapGet("/health", async (ApplicationDbContext db, IConfiguration cfg) =>
+{
+    var activeVoiceSessions = await db.VoiceSessions.CountAsync(s => s.Status == "Active");
+    var lkConfigured = !string.IsNullOrWhiteSpace(cfg["LiveKit:Url"] ?? cfg["LIVEKIT_URL"]) &&
+                       !string.IsNullOrWhiteSpace(cfg["LiveKit:ApiKey"] ?? cfg["LIVEKIT_API_KEY"]) &&
+                       !string.IsNullOrWhiteSpace(cfg["LiveKit:ApiSecret"] ?? cfg["LIVEKIT_API_SECRET"]);
+    return Results.Ok(new
+    {
+        status = "ok",
+        database = "sqlite",
+        liveKitConfigured = lkConfigured,
+        activeVoiceSessions,
+        timestampUtc = DateTime.UtcNow
+    });
+});
 
 // Initialize database schema and roles on startup
 try
@@ -163,10 +186,17 @@ app.Run();
 
 void LoadDotEnv()
 {
+    if (string.Equals(Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"), "Testing", StringComparison.OrdinalIgnoreCase))
+    {
+        return;
+    }
+
     var candidates = new[]
     {
         Path.Combine(Directory.GetCurrentDirectory(), ".env"),
         Path.Combine(Directory.GetCurrentDirectory(), "..", ".env"),
+        Path.Combine(Directory.GetCurrentDirectory(), "..", "voice-agent", ".env"),
+        Path.Combine(Directory.GetCurrentDirectory(), "voice-agent", ".env"),
         Path.Combine(AppContext.BaseDirectory, ".env")
     };
 
@@ -198,6 +228,22 @@ void LoadDotEnv()
                     if (key.Equals("DATABASE_PROVIDER", StringComparison.OrdinalIgnoreCase))
                     {
                         Environment.SetEnvironmentVariable("DatabaseProvider", value);
+                    }
+                    if (key.Equals("LIVEKIT_URL", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LiveKit__Url")))
+                    {
+                        Environment.SetEnvironmentVariable("LiveKit__Url", value);
+                    }
+                    if (key.Equals("LIVEKIT_API_KEY", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LiveKit__ApiKey")))
+                    {
+                        Environment.SetEnvironmentVariable("LiveKit__ApiKey", value);
+                    }
+                    if (key.Equals("LIVEKIT_API_SECRET", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LiveKit__ApiSecret")))
+                    {
+                        Environment.SetEnvironmentVariable("LiveKit__ApiSecret", value);
+                    }
+                    if (key.Equals("MINDCARE_SERVICE_TOKEN", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LiveKit__ServiceToken")))
+                    {
+                        Environment.SetEnvironmentVariable("LiveKit__ServiceToken", value);
                     }
                     if (key.Equals("DEFAULT_CONNECTION", StringComparison.OrdinalIgnoreCase))
                     {

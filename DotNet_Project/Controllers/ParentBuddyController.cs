@@ -30,6 +30,20 @@ public class ParentBuddyController(
         return View("~/Views/Parent/Buddy.cshtml");
     }
 
+    [HttpGet("/Parent/VoiceBuddy")]
+    public async Task<IActionResult> VoiceBuddy()
+    {
+        var parentId = userManager.GetUserId(User);
+        ViewBag.Children = string.IsNullOrEmpty(parentId)
+            ? new List<ChildProfile>()
+            : await db.ChildProfiles
+                .AsNoTracking()
+                .Where(c => c.ParentUserId == parentId)
+                .OrderBy(c => c.ChildName)
+                .ToListAsync();
+        return View("~/Views/Parent/VoiceBuddy.cshtml");
+    }
+
     [HttpPost("/Parent/Buddy/SendMessage")]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> SendMessage([FromBody] ChatMessageRequest request)

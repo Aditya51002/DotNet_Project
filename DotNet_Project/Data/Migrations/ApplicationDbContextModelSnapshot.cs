@@ -752,6 +752,109 @@ namespace DotNet_Project.Data.Migrations
                     b.ToTable("SupportRequests");
                 });
 
+            modelBuilder.Entity("DotNet_Project.Models.VoiceSession", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("ChildProfileId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ConversationId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("DurationSeconds")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LiveKitRoomName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MetadataJson")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PreferredLanguage")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SessionId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("TurnCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("VoiceMode")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildProfileId");
+
+                    b.HasIndex("SessionId")
+                        .IsUnique();
+
+                    b.HasIndex("UserId", "Status", "StartedAt");
+
+                    b.ToTable("VoiceSessions");
+                });
+
+            modelBuilder.Entity("DotNet_Project.Models.VoiceSessionEvent", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Metadata")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("VoiceSessionId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("VoiceSessionId", "OccurredAt");
+
+                    b.ToTable("VoiceSessionEvents");
+                });
+
             modelBuilder.Entity("DotNet_Project.Models.WeeklyInsight", b =>
                 {
                     b.Property<int>("Id")
@@ -1244,6 +1347,35 @@ namespace DotNet_Project.Data.Migrations
                     b.Navigation("ParentUser");
                 });
 
+            modelBuilder.Entity("DotNet_Project.Models.VoiceSession", b =>
+                {
+                    b.HasOne("DotNet_Project.Models.ChildProfile", "ChildProfile")
+                        .WithMany()
+                        .HasForeignKey("ChildProfileId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DotNet_Project.Models.ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ChildProfile");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("DotNet_Project.Models.VoiceSessionEvent", b =>
+                {
+                    b.HasOne("DotNet_Project.Models.VoiceSession", "VoiceSession")
+                        .WithMany("Events")
+                        .HasForeignKey("VoiceSessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("VoiceSession");
+                });
+
             modelBuilder.Entity("DotNet_Project.Models.WeeklyInsight", b =>
                 {
                     b.HasOne("DotNet_Project.Models.ChildProfile", "ChildProfile")
@@ -1370,6 +1502,11 @@ namespace DotNet_Project.Data.Migrations
             modelBuilder.Entity("DotNet_Project.Models.JournalEntry", b =>
                 {
                     b.Navigation("SentimentAnalysis");
+                });
+
+            modelBuilder.Entity("DotNet_Project.Models.VoiceSession", b =>
+                {
+                    b.Navigation("Events");
                 });
 
             modelBuilder.Entity("DotNet_Project.Models.WellbeingActionItem", b =>

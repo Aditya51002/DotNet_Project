@@ -1,6 +1,6 @@
 # MindCare
 
-**MindCare** is an ASP.NET Core MVC web application for children's mental health and wellbeing monitoring, built with C#, Entity Framework Core, SQLite, ASP.NET Core Identity, Razor Views, Bootstrap 5, and Google Gemini AI integration.
+**MindCare** is an AI-assisted child wellbeing platform built with **ASP.NET Core MVC (.NET 10)**, **Entity Framework Core 9**, **SQLite**, **ASP.NET Core Identity**, **Razor Views**, **Bootstrap 5**, and **Google Gemini AI**, accompanied by an adapted **Python / LiveKit** multilingual voice-agent service (`voice-agent/`).
 
 > **Disclaimer:** MindCare is a supportive wellbeing and communication tool. It does not provide clinical diagnoses, medical treatment, or real-time emergency monitoring.
 
@@ -8,12 +8,13 @@
 
 ## Tech Stack
 
-- **Framework:** ASP.NET Core MVC (.NET 10)
+- **Web & API Backend:** ASP.NET Core MVC (.NET 10), C#
 - **Database:** SQLite (`mindcare.db`) via Entity Framework Core 9
-- **Authentication & Authorization:** ASP.NET Core Identity (`Parent` and `Child` roles, cookie auth `MindCare.Auth`, antiforgery CSRF protection)
-- **AI Integration:** Google Gemini API (`GeminiAiService`) with deterministic fallbacks and strict output validation
+- **Authentication & Authorization:** ASP.NET Core Identity (`Parent` and `Child` roles only, cookie auth `MindCare.Auth`, antiforgery CSRF protection)
+- **AI Integration:** Google Gemini API (`GeminiAiService`) with deterministic fallbacks, strict output validation, and role-separated context (`AIContextService` / `AIContextFormatter`)
 - **Frontend:** Razor Views, Bootstrap 5, Bootstrap Icons, custom CSS (`site.css`, `dashboard.css`, `activities.css`, `assessment.css`, `buddy.css`, `relaxation.css`), vanilla JavaScript
-- **Testing:** xUnit + `WebApplicationFactory<Program>` + in-memory/file-backed SQLite (`DotNet_Project.Tests`)
+- **Voice Agent Service (Phase A):** Python, LiveKit Agents, Silero VAD, Sarvam STT (`saaras:v4`), Sarvam TTS (`bulbul:v4-flash`), Google Gemini, FastAPI, and `intfloat/multilingual-e5-large` + SQLite FTS5 hybrid retrieval (`voice-agent/`)
+- **Testing:** xUnit + `WebApplicationFactory<Program>` + SQLite (`DotNet_Project.Tests`) and `pytest` (`voice-agent/tests/`)
 
 ---
 
@@ -23,34 +24,38 @@
 - Parents register at `/Account/Register` and manage linked children from `/Parent/Index`.
 - Parents create child accounts at `/Parent/AddChild` with auto-generated collision-safe Child IDs (`MC-YYYY-XXXXX`) and one-time temporary passwords (or custom credentials).
 - **First-Login Password Enforcement:** `ApplicationUser.MustChangePassword` + `MustChangePasswordFilter` require children to set a new password at `/Account/ChangePassword` before accessing Child dashboards or APIs.
-- Parents can view child details (`/Parent/ChildDetails/{id}`) and reset a child's password (`/Parent/ResetChildPassword/{id}`), generating a new one-time temporary password.
+- Parents can view child details (`/Parent/ChildDetails/{id}`) and reset a child's password (`/Parent/ResetChildPassword/{id}`).
 
 ### 2. Child Wellbeing Tools
 - **Daily Mood Check-In** (`/Child/MoodCheckIn`, `/api/mood/checkin`, `/api/mood/today`)
 - **Wellbeing Assessment** (`/Assessment/Index`, `/api/assessment/questions`, `/api/assessment/submit`, `/api/assessment/history`) — 10-question check-in across 5 domains with AI-generated parent reports.
-- **Daily Journal** (`/Child/Journal`, `/Child/JournalHistory`, `/api/journal/submit`, `/api/journal/history`) — one reflection entry per day with optional emotion selection.
-- **Relaxation Corner** (`/Child/Relaxation`):
-  - **Breathing Exercises** (`/Child/Breathing`) — Box Breathing (`4-4-4-4`) and Gentle Breathing (no breath holds), configurable duration, `prefers-reduced-motion` support.
-  - **5-4-3-2-1 Grounding** (`/Child/Grounding`) — step-by-step sensory guide with skip/navigation controls.
-  - **Positive Affirmations** (`/Child/Affirmations`) — shuffleable deck with `localStorage` favourites.
-  - Optional session tracking via `/api/relaxation/complete` and `/api/relaxation/recent`.
+- **Daily Journal** (`/Child/Journal`, `/Child/JournalHistory`, `/api/journal/submit`, `/api/journal/history`) — one reflection entry per day (`Asia/Kolkata` / IST) with optional emotion selection.
+- **Relaxation Corner** (`/Child/Relaxation`): Box/Gentle Breathing (`/Child/Breathing`), 5-4-3-2-1 Grounding (`/Child/Grounding`), Positive Affirmations (`/Child/Affirmations`), and optional session tracking (`/api/relaxation/complete`, `/api/relaxation/recent`).
 
-### 3. AI Insights & Parent Monitoring (Strictly Child-Scoped)
-- **Journal Sentiment Analysis:** Automatically analyzes submitted journals via `GeminiAiService.AnalyzeJournalSentimentAsync` + `JournalSentimentValidator` (`Positive`, `Neutral`, `Negative`, `Mixed`, plus 10 approved emotion indicators) and persists `JournalSentimentAnalysis` without blocking journal submission if Gemini is unavailable. Parents can review insights and retry failed analyses on `/Parent/ChildDetails/{id}`.
-- **AI Wellbeing Reports** (`/Parent/Report?childId={id}`, `/api/report/{assessmentId}`) — category progress bars, strengths, gentle areas of attention, and parent suggestions.
-- **Weekly Emotional Insights** (`/Parent/WeeklyInsights?childId={id}`) — Monday–Sunday aggregation in `Asia/Kolkata` timezone across mood check-ins, journal sentiments, and relaxation visits, enforcing minimum data-sufficiency rules (empty state for 0 records, insufficient-data notice for `< 3` records) and caching one `WeeklyInsight` per child per week.
-- **Daily Activity, History & Transcripts:** `/Parent/DailyActivity`, `/Parent/History`, `/Parent/QuestionnaireDetails`, `/Parent/JournalDetails`, and `/Parent/ChatHistory` (all ownership-verified per parent and scoped to the selected `childId`).
+### 3. AI Context Engine, Reports & Insights (Strictly Child-Scoped)
+- **Centralized AI Context Engine (Phase 1):** `AIContextService` and `AIContextFormatter` build role-separated, length-bounded `ChildContextDto` and `ParentContextDto` (reusing `WellbeingEvidenceService` and `ParentSafeWellbeingEvidenceDto`).
+- **3-Stage Daily Wellbeing Analysis** (`/Child/DailyInsights`, `/Parent/DailyWellbeingSummary`, `/api/daily-report/*`, `DailyWellbeingBackgroundService`) — shared evidence analysis, child-facing reflection, and parent-safe summary with `WellbeingReportValidator` and deterministic fallback.
+- **Journal Sentiment Analysis:** Extracts non-clinical sentiment (`Positive`, `Neutral`, `Negative`, `Mixed`) and emotion indicators without exposing raw journal text to Parent AI prompts.
+- **Weekly Emotional Insights** (`/Parent/WeeklyInsights?childId={id}`) — Monday–Sunday IST aggregation enforcing minimum data-sufficiency rules (`< 3` records).
+- **Daily Activity, History & Transcripts:** `/Parent/DailyActivity`, `/Parent/History`, `/Parent/QuestionnaireDetails`, `/Parent/JournalDetails`, and `/Parent/ChatHistory` (ownership-verified per parent).
 
-### 4. Support Requests & Safety
-- **Child Support Requests:** Children can send a 1-click or reasoned support request from `/Child/Index` (`POST /Child/CreateSupportRequest`) with optional note and rapid-duplicate guard.
-- **Parent Support Management:** Each child card on `/Parent/Index` has a dedicated **Support Requests** button showing that child's unresolved (`Pending` + `Acknowledged`) count and a subtle amber highlight when unresolved requests exist. Parents manage requests at `/Parent/SupportRequests?childId={id}` (Acknowledge / Resolve) and review past resolved requests at `/Parent/SupportHistory`.
+### 4. Personalized Wellbeing Action Plan Engine (Phase 2)
+- **Parent Action Plans** (`/Parent/ActionPlans`, `/Parent/ActionPlans/Create`, `/Parent/ActionPlans/Details/{id}`): Create plans with multiple activities, filter by child/status, pause/complete/archive plans, monitor C#-calculated progress (excluding `Postponed` from the active denominator), and review child feedback/ratings.
+- **AI Activity Suggestions:** `ActionPlanSuggestionService` uses `ParentContextDto` + child activity feedback signals to generate optional suggestions (`PendingReview`) that require explicit parent approval before becoming active plans.
+- **Child Action Plans** (`/Child/ActionPlans`, `/Child/ActionPlans/CompleteItem`): View active plans, complete/skip/postpone activities with non-shaming messaging, and submit optional feedback and 1–5 helpfulness ratings (preventing duplicate non-recurring completions while tracking recurring dates independently).
 
-### 5. MindCare Buddy & Parent Buddy
-- **Child MindCare Buddy** (`/Child/Buddy`, `/Chat/SendMessage`, `/api/chat/conversations`, `/api/chat/history/{id}`):
-  - Persistent SQLite conversation history (`ChatMessages`) restored across refreshes and logout/login, with a resizable chat workspace and `BuddySafetyEvaluator` tiered safety handling (referencing India's emergency number **112** and **1098** on immediate danger disclosures).
-- **Parent Buddy** (`/Parent/Buddy`, `/Parent/Buddy/SendMessage`, `/api/parent-buddy/conversations`, `/api/parent-buddy/history/{id}`):
-  - Separate AI parenting guidance assistant (`ParentChatMessages`) with suggested parenting topics and strict separation from Child Buddy and private child records.
-- **Role-Aware Floating Buddy Drawer:** Docked non-overlapping right side-drawer on desktop and full-screen sheet on mobile (`_FloatingBuddy.cshtml`, `floating-buddy.js`), hidden on full-page Buddy and Account routes.
+### 5. MindCare Buddy, Parent Buddy & Long-Term AI Memory (Phase 3)
+- **Child MindCare Buddy** (`/Child/Buddy`, `/Chat/SendMessage`, `/api/chat/*`): Persistent SQLite chat history (`ChatMessages`), `BuddySafetyEvaluator` tiered safety handling (India **112** / **1098**), cross-conversation context via `ChildContextDto`, and child-scoped `AIMemoryItem`s.
+- **Parent Buddy** (`/Parent/Buddy`, `/Parent/Buddy/SendMessage`, `/api/parent-buddy/*`): Separate parenting assistant (`ParentChatMessages`) with optional owned-child selector, `ParentContextDto`, parent-scoped `AIMemoryItem`s, and strict exclusion of raw journals, private child chats, and child memories.
+- **Structured AI Memory & Summarization:** `AIMemoryService` extracts safe user-stated preferences/goals (`Inferred` vs `Confirmed`), generates bounded 30-day `ConversationSummary` entries for 6+ message threads, and exposes user-managed GET/PUT/DELETE memory endpoints (`/api/chat/memories`, `/api/parent-buddy/memories`).
+- **Role-Aware Floating Buddy Drawer:** `_FloatingBuddy.cshtml` + `floating-buddy.js`.
+
+### 6. Support Requests & Safety
+- **Child Support Requests:** `POST /Child/CreateSupportRequest` with rapid-duplicate guard.
+- **Parent Support Management:** `/Parent/SupportRequests?childId={id}` and `/Parent/SupportHistory`.
+
+### 7. Voice Agent Backend Adaptation (Phase A — `voice-agent/`)
+- Adapted Python LiveKit voice-agent backend (`MindCareAssistant`, `MindCareVoiceIntelligence`, `MindCareApiClient`, `safety.py`, `mindcare_prompts.py`, and secured `/mindcare/*` FastAPI routes) supporting `child_buddy` and `parent_buddy` modes in English, Hindi, and Hinglish. See [MINDCARE_VOICE_AGENT_PHASE_A.md](file:///home/shreyanshp0/Shared/DotNet_Project/DotNet_Project/docs/MINDCARE_VOICE_AGENT_PHASE_A.md).
 
 ---
 
@@ -59,26 +64,28 @@
 ```text
 DotNet_Project.slnx
 ├── DotNet_Project/
-│   ├── Controllers/          # MVC & API controllers (Account, Parent, Child, Chat, ParentBuddy, MoodApi, JournalApi, AssessmentApi, ParentApi, ReportApi, RelaxationApi)
+│   ├── Controllers/          # MVC & API controllers (Account, Parent, Child, Chat, ParentBuddy, ParentActionPlans, ChildActionPlans, DailyReportApi, MoodApi, JournalApi, AssessmentApi, ParentApi, ReportApi, RelaxationApi)
 │   ├── Data/
 │   │   ├── ApplicationDbContext.cs
 │   │   ├── DbSeeder.cs
-│   │   └── Migrations/       # SQLite EF Core migrations
-│   ├── DTOs/                 # Request/response models
+│   │   └── Migrations/       # 9 SQLite EF Core migrations
+│   ├── DTOs/                 # Request/response, AI context, Action Plan, and AI Memory DTOs
 │   ├── Filters/              # MustChangePasswordFilter
-│   ├── Models/               # Identity & domain entities (ApplicationUser, ChildProfile, MoodEntry, Assessment, AssessmentAnswer, AIReport, JournalEntry, JournalSentimentAnalysis, ExerciseSession, WeeklyInsight, SupportRequest, ChatMessage, ParentChatMessage)
-│   ├── Services/             # Domain services, GeminiAiService, validators & safety evaluators
+│   ├── Models/               # Identity, wellbeing, action plan, and AI memory entities
+│   ├── Services/             # Domain services, AIContextService, ActionPlanService, AIMemoryService, GeminiAiService, validators & safety evaluators
 │   ├── ViewModels/           # MVC form/display view models
 │   ├── Views/                # Razor views & shared layout/partials
 │   └── wwwroot/              # Custom CSS & JS
-└── DotNet_Project.Tests/     # Automated unit, integration, isolation & security tests
+├── DotNet_Project.Tests/     # xUnit + WebApplicationFactory automated test suite
+├── docs/                     # Phase 0–3 & Voice Phase A architecture and implementation docs
+└── voice-agent/              # Adapted Python LiveKit + Sarvam + Gemini + FastAPI voice backend
 ```
 
 ---
 
 ## Database & Migrations (SQLite)
 
-All data is stored in `DotNet_Project/mindcare.db`. On startup, `Program.cs` runs `await db.Database.MigrateAsync();` when using SQLite.
+All .NET data is stored in `DotNet_Project/mindcare.db`. On startup, `Program.cs` runs `await db.Database.MigrateAsync();` when using SQLite.
 
 Current SQLite migrations in `DotNet_Project/Data/Migrations/`:
 1. `20261126100838_InitialMindCareSchema`
@@ -87,6 +94,9 @@ Current SQLite migrations in `DotNet_Project/Data/Migrations/`:
 4. `20261126134934_AddWeeklyInsights`
 5. `20261126135712_AddSupportRequests`
 6. `20261126143538_AddParentBuddyMessages`
+7. `20261130133447_AddDailyWellbeingReports`
+8. `20261130143050_AddWellbeingActionPlans`
+9. `20261130143704_AddAIMemoryItems`
 
 ---
 
@@ -94,7 +104,7 @@ Current SQLite migrations in `DotNet_Project/Data/Migrations/`:
 
 ### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/)
-- Optional: a Google Gemini API key (`GEMINI_API_KEY` in `.env` or `Gemini__ApiKey` in environment/user secrets). Without a key, the app uses built-in deterministic fallbacks.
+- Optional: Google Gemini API key (`GEMINI_API_KEY` in `.env` or `Gemini__ApiKey` in environment/user secrets). Without a key, the app uses built-in deterministic fallbacks.
 
 ### Environment Variables (`.env` or User Secrets)
 ```env
@@ -110,7 +120,6 @@ cd DotNet_Project
 dotnet restore
 dotnet run
 ```
-The app starts on the configured local URL (for example `http://localhost:5195`).
 
 ### Seeded Demo Accounts (Development)
 Defined in `DotNet_Project/Data/DbSeeder.cs`:
@@ -129,4 +138,11 @@ dotnet build DotNet_Project.slnx --no-restore
 dotnet test DotNet_Project.slnx --no-build
 ```
 
-The test suite (`DotNet_Project.Tests`) includes **52** automated unit, integration, security, and cross-child/cross-parent isolation tests using SQLite and mocked Gemini responses (no live API key required).
+The .NET test suite (`DotNet_Project.Tests`) includes **77** automated unit, integration, security, and cross-child/cross-parent isolation tests using SQLite and mocked Gemini responses (no live API key required).
+
+For the Python voice agent (`voice-agent/`):
+```bash
+cd voice-agent
+pip install -r requirements.txt
+python -m pytest
+```

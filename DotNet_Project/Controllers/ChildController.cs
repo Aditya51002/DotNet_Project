@@ -92,6 +92,8 @@ public class ChildController(
 
     public IActionResult Buddy() => View("~/Views/Child/Buddy.cshtml");
 
+    public IActionResult VoiceBuddy() => View("~/Views/Child/VoiceBuddy.cshtml");
+
     public IActionResult Relaxation() => View("~/Views/Child/Relaxation.cshtml");
 
     public IActionResult Breathing() => View("~/Views/Child/Breathing.cshtml");

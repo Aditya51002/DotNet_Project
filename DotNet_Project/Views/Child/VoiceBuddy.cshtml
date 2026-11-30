@@ -1,0 +1,90 @@
+@{
+    ViewData["Title"] = "Child Voice Buddy";
+    ViewData["PageClass"] = "dashboard-page";
+}
+@section Styles {
+    <link rel="stylesheet" href="~/css/voice-buddy.css" asp-append-version="true" />
+}
+<div class="voice-buddy-wrap" id="voiceBuddyApp" data-voice-mode="ChildBuddy" data-fallback-url="/Child/Buddy">
+    <div class="container">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <a asp-controller="Child" asp-action="Index" class="text-decoration-none text-muted small">
+                <i class="bi bi-arrow-left me-1"></i> Back to My Space
+            </a>
+            <a asp-controller="Child" asp-action="Buddy" class="btn btn-outline-secondary btn-sm">
+                <i class="bi bi-chat-dots me-1"></i> Switch to Text Buddy
+            </a>
+        </div>
+
+        <div class="voice-shell">
+            <aside class="voice-sidebar">
+                <span class="eyebrow">Child Voice Buddy</span>
+                <h1 class="h3 mb-1">Talk with MindCare Buddy</h1>
+                <p class="text-muted small mb-2">
+                    Your voice is turned into text so Buddy can listen and reply gently. Raw audio is not saved. You can stop anytime.
+                </p>
+
+                <div>
+                    <label for="voiceLanguageSelect" class="form-label small fw-semibold">Preferred language</label>
+                    <select id="voiceLanguageSelect" class="form-select form-select-sm">
+                        <option value="English">English</option>
+                        <option value="Hindi">Hindi (हिंदी)</option>
+                        <option value="Hinglish">Hinglish</option>
+                    </select>
+                </div>
+
+                <div>
+                    <label for="voiceOutputSelect" class="form-label small fw-semibold">Speaker output</label>
+                    <select id="voiceOutputSelect" class="form-select form-select-sm">
+                        <option value="">Default speaker</option>
+                    </select>
+                </div>
+
+                <div class="alert alert-light border small mb-0 mt-auto">
+                    <i class="bi bi-shield-check me-1 text-primary"></i>
+                    Buddy is an AI companion, not a parent, doctor, or counselor. In immediate danger in India, talk to a trusted adult or call <strong>112</strong> or Childline <strong>1098</strong>.
+                </div>
+            </aside>
+
+            <section class="voice-stage" aria-label="Child Voice Buddy session">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                    <div class="voice-state-badge bg-light text-dark border" id="voiceStateBadge" aria-live="polite">
+                        <i class="bi bi-circle-fill small"></i>
+                        <span id="voiceStateText">Ready to start</span>
+                    </div>
+                    <div class="voice-level-meter" aria-label="Microphone audio level">
+                        <div class="voice-level-fill" id="voiceLevelFill"></div>
+                    </div>
+                </div>
+
+                <div class="text-center my-3">
+                    <div class="voice-avatar-ring mx-auto mb-3" id="voiceAvatarRing" aria-hidden="true">
+                        <i class="bi bi-mic-fill"></i>
+                    </div>
+                    <div class="d-flex flex-wrap justify-content-center gap-2">
+                        <button type="button" id="voiceStartBtn" class="btn btn-primary">
+                            <i class="bi bi-mic-fill me-1"></i> Start Voice Conversation
+                        </button>
+                        <button type="button" id="voiceMuteBtn" class="btn btn-outline-secondary" disabled>
+                            <i class="bi bi-mic-fill me-1"></i> Mute
+                        </button>
+                        <button type="button" id="voiceEndBtn" class="btn btn-outline-danger" disabled>
+                            <i class="bi bi-stop-circle me-1"></i> End Conversation
+                        </button>
+                    </div>
+                </div>
+
+                <div class="alert alert-warning d-none small" id="voiceErrorBox" role="alert"></div>
+
+                <div class="voice-transcript mt-2" id="voiceTranscript" aria-live="polite" aria-label="Voice transcript">
+                    <p class="text-muted small mb-0" data-empty-hint>Press "Start Voice Conversation" when you feel ready to talk.</p>
+                </div>
+                <div id="voiceAudioHost" class="visually-hidden"></div>
+            </section>
+        </div>
+    </div>
+</div>
+@section Scripts {
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.11.4/dist/livekit-client.umd.min.js"></script>
+    <script src="~/js/voice-buddy.js" asp-append-version="true"></script>
+}
