@@ -97,6 +97,8 @@ Current SQLite migrations in `DotNet_Project/Data/Migrations/`:
 7. `20261130133447_AddDailyWellbeingReports`
 8. `20261130143050_AddWellbeingActionPlans`
 9. `20261130143704_AddAIMemoryItems`
+10. `20261130171432_AddVoiceSessions`
+11. `20261130174019_AddVoiceSessionConversationId`
 
 ---
 
@@ -104,22 +106,87 @@ Current SQLite migrations in `DotNet_Project/Data/Migrations/`:
 
 ### Prerequisites
 - [.NET 10 SDK](https://dotnet.microsoft.com/)
-- Optional: Google Gemini API key (`GEMINI_API_KEY` in `.env` or `Gemini__ApiKey` in environment/user secrets). Without a key, the app uses built-in deterministic fallbacks.
+- **Python 3.12** (for `voice-agent/` — required by `onnxruntime` / `fastembed`)
+- **Podman** or **Docker** (or `livekit-server` binary) for local LiveKit WebRTC signaling
+- **API Keys (optional for text fallbacks, required for live Voice Buddy):**
+  - Google Gemini API key (`GEMINI_API_KEY`)
+  - Sarvam AI API key (`SARVAM_API_KEY`) for STT/TTS
 
-### Environment Variables (`.env` or User Secrets)
-```env
-DATABASE_PROVIDER=Sqlite
-DEFAULT_CONNECTION=Data Source=mindcare.db
-GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-flash-lite-latest
+---
+
+### Step 1: Configure Environment Variables
+
+1. **ASP.NET Core (`DotNet_Project/.env`):**
+   ```env
+   DATABASE_PROVIDER=Sqlite
+   DEFAULT_CONNECTION=Data Source=mindcare.db
+   GEMINI_API_KEY=your_gemini_api_key_here
+   GEMINI_MODEL=gemini-flash-lite-latest
+
+   # LiveKit & Voice Service Auth (must match voice-agent/.env)
+   LIVEKIT_URL=ws://127.0.0.1:7880
+   LIVEKIT_API_KEY=devkey
+   LIVEKIT_API_SECRET=secret
+   MINDCARE_SERVICE_TOKEN=your_shared_service_secret
+   ```
+
+2. **Python Voice Agent (`voice-agent/.env`):**
+   Copy `voice-agent/.env.example` to `voice-agent/.env` and fill in:
+   ```env
+   LIVEKIT_URL=ws://127.0.0.1:7880
+   LIVEKIT_API_KEY=devkey
+   LIVEKIT_API_SECRET=secret
+   SARVAM_API_KEY=your_sarvam_api_key_here
+   GEMINI_API_KEY=your_gemini_api_key_here
+   MINDCARE_API_BASE_URL=http://127.0.0.1:5195
+   MINDCARE_SERVICE_TOKEN=your_shared_service_secret
+   ```
+
+---
+
+### Step 2: One-Time Python Virtual Environment Setup (`voice-agent/`)
+```bash
+cd voice-agent
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### Run the Application
+---
+
+### Step 3: Start All Services (4 Separate Terminals)
+
+**Terminal 1 — Local LiveKit Server (`127.0.0.1:7880`):**
+```bash
+podman run --rm --net=host docker.io/livekit/livekit-server --dev
+```
+*(Or `docker run --rm --net=host livekit/livekit-server --dev`, or `livekit-server --dev` if installed locally.)*
+
+**Terminal 2 — Python Voice FastAPI Service (`127.0.0.1:8000`):**
+```bash
+cd voice-agent
+source .venv/bin/activate
+python -m uvicorn apps.api.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+**Terminal 3 — Python MindCare LiveKit Voice Worker:**
+```bash
+cd voice-agent
+source .venv/bin/activate
+python -m apps.agent.main dev
+```
+
+**Terminal 4 — MindCare ASP.NET Core Web App (`http://localhost:5195`):**
 ```bash
 cd DotNet_Project
 dotnet restore
 dotnet run
 ```
+*(If you only want the web app without Voice Buddy, you only need Terminal 4.)*
+
+### Health Checks
+- **ASP.NET Core:** `GET http://localhost:5195/health` (returns SQLite status, `liveKitConfigured`, and `activeVoiceSessions`)
+- **Python Voice API:** `GET http://127.0.0.1:8000/mindcare/health` (requires `X-MindCare-Service-Token` header)
 
 ### Seeded Demo Accounts (Development)
 Defined in `DotNet_Project/Data/DbSeeder.cs`:
@@ -132,17 +199,18 @@ Defined in `DotNet_Project/Data/DbSeeder.cs`:
 
 ## Running Tests
 
+### .NET Test Suite (`DotNet_Project.Tests`)
 ```bash
 dotnet restore DotNet_Project.slnx
 dotnet build DotNet_Project.slnx --no-restore
 dotnet test DotNet_Project.slnx --no-build
 ```
+Includes **82** automated unit, integration, security, voice API/E2E, and cross-child/cross-parent isolation tests using SQLite and mocked Gemini responses (no live API key required).
 
-The .NET test suite (`DotNet_Project.Tests`) includes **77** automated unit, integration, security, and cross-child/cross-parent isolation tests using SQLite and mocked Gemini responses (no live API key required).
-
-For the Python voice agent (`voice-agent/`):
+### Python Voice Agent Test Suite (`voice-agent/tests/`)
 ```bash
 cd voice-agent
-pip install -r requirements.txt
+source .venv/bin/activate
 python -m pytest
 ```
+Includes **77** offline unit and FastAPI integration tests covering English/Hindi/Hinglish switching, Child/Parent prompt separation, safety classification (`112`/`1098`), RAG sanitization, and service-token auth.
