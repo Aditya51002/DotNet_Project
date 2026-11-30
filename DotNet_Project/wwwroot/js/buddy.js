@@ -186,6 +186,11 @@ document.addEventListener('DOMContentLoaded', () => {
         prompts?.classList.add('buddy-prompts-muted');
 
         const token = getCsrfToken();
+        const childSelect = document.getElementById('parentBuddyChildSelect');
+        const payload = { message: text, conversationId: activeId };
+        if (childSelect && childSelect.value) {
+            payload.childProfileId = Number(childSelect.value);
+        }
         try {
             const res = await fetch(sendEndpoint, {
                 method: 'POST',
@@ -194,7 +199,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     'RequestVerificationToken': token,
                     'X-CSRF-TOKEN': token
                 },
-                body: JSON.stringify({ message: text, conversationId: activeId })
+                body: JSON.stringify(payload)
             });
 
             typing.classList.add('d-none');

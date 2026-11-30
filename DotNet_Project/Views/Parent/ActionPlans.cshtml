@@ -1,0 +1,168 @@
+@model List<DotNet_Project.DTOs.ActionPlanSummaryDto>
+@using DotNet_Project.DTOs
+@using DotNet_Project.Models
+@{
+    ViewData["Title"] = "Action Plans";
+    ViewData["PageClass"] = "dashboard-page";
+    var children = ViewBag.Children as List<ChildProfile> ?? new();
+    var selectedChildId = ViewBag.SelectedChildId as int?;
+    var filterChildId = ViewBag.FilterChildId as int?;
+    var filterStatus = ViewBag.FilterStatus as string;
+    var pendingSuggestions = ViewBag.PendingSuggestions as List<ActionPlanSuggestion> ?? new();
+}
+@section Styles {
+    <link rel="stylesheet" href="~/css/dashboard.css" asp-append-version="true" />
+}
+<div class="dashboard-wrap">
+    <div class="container">
+        <div class="dashboard-top">
+            <div>
+                <a asp-controller="Parent" asp-action="Index" class="text-decoration-none small text-muted"><i class="bi bi-arrow-left me-1"></i>Back to Parent Dashboard</a>
+                <h1 class="mt-1">Wellbeing Action Plans</h1>
+                <p class="text-muted mb-0">Create practical, optional wellbeing routines and review AI-suggested activities before assigning.</p>
+            </div>
+            <div class="d-flex gap-2">
+                <a asp-action="Create" asp-route-childId="@selectedChildId" class="btn btn-primary">
+                    <i class="bi bi-plus-lg me-1"></i> New Action Plan
+                </a>
+            </div>
+        </div>
+
+        @if (TempData["ActionPlanMessage"] is string msg)
+        {
+            <div class="alert alert-success">@msg</div>
+        }
+
+        <div class="dashboard-card mb-4">
+            <form method="get" asp-action="Index" class="row g-3 align-items-end">
+                <div class="col-md-4">
+                    <label class="form-label small fw-semibold">Filter by child</label>
+                    <select name="childId" class="form-select">
+                        <option value="">All children</option>
+                        @foreach (var c in children)
+                        {
+                            <option value="@c.Id" selected="@(filterChildId == c.Id)">@c.ChildName</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label small fw-semibold">Filter by status</label>
+                    <select name="status" class="form-select">
+                        <option value="">All statuses</option>
+                        @foreach (var st in ActionPlanStatuses.All)
+                        {
+                            <option value="@st" selected="@(filterStatus == st)">@st</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-4 d-flex gap-2">
+                    <button type="submit" class="btn btn-outline-primary">Apply Filters</button>
+                    <a asp-action="Index" class="btn btn-outline-secondary">Reset</a>
+                </div>
+            </form>
+        </div>
+
+        @if (selectedChildId.HasValue)
+        {
+            <div class="dashboard-card mb-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div>
+                        <span class="card-kicker">AI-Assisted Suggestions (Requires Your Approval)</span>
+                        <h3 class="mb-0">Optional Activity Ideas</h3>
+                    </div>
+                    <form method="post" asp-action="GenerateSuggestions">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="childId" value="@selectedChildId.Value" />
+                        <button type="submit" class="btn btn-outline-primary btn-sm">
+                            <i class="bi bi-stars me-1"></i> Request AI Suggestions
+                        </button>
+                    </form>
+                </div>
+
+                @if (pendingSuggestions.Count == 0)
+                {
+                    <p class="text-muted small mb-0">No pending suggestions. Click "Request AI Suggestions" to generate optional activity ideas based on parent-safe wellbeing context.</p>
+                }
+                else
+                {
+                    <div class="row g-3">
+                        @foreach (var s in pendingSuggestions)
+                        {
+                            <div class="col-md-4">
+                                <div class="border rounded p-3 h-100 d-flex flex-column">
+                                    <span class="badge bg-light text-dark border align-self-start mb-2">@s.Category · @s.DurationMinutes min</span>
+                                    <h5 class="mb-1">@s.SuggestedTitle</h5>
+                                    <p class="small text-muted mb-2">@s.SuggestedDescription</p>
+                                    <p class="small text-secondary mb-3"><em>@s.Reasoning</em></p>
+                                    <form method="post" asp-action="ReviewSuggestion" class="mt-auto">
+                                        @Html.AntiForgeryToken()
+                                        <input type="hidden" name="suggestionId" value="@s.Id" />
+                                        <input type="hidden" name="childId" value="@s.ChildProfileId" />
+                                        <div class="mb-2">
+                                            <input type="text" name="Title" value="@s.SuggestedTitle" class="form-control form-control-sm" placeholder="Edit title (optional)" />
+                                        </div>
+                                        <div class="d-flex gap-2">
+                                            <button type="submit" name="approve" value="true" class="btn btn-success btn-sm flex-fill">Approve &amp; Assign</button>
+                                            <button type="submit" name="approve" value="false" class="btn btn-outline-secondary btn-sm">Dismiss</button>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+
+        @if (Model.Count == 0)
+        {
+            <div class="dashboard-card">
+                <h4>No action plans yet</h4>
+                <p class="text-muted mb-0">Create a plan manually or approve an AI-suggested activity above to get started.</p>
+            </div>
+        }
+        else
+        {
+            <div class="row g-4">
+                @foreach (var plan in Model)
+                {
+                    <div class="col-lg-6">
+                        <div class="dashboard-card h-100 d-flex flex-column">
+                            <div class="d-flex justify-content-between align-items-start gap-2">
+                                <div>
+                                    <span class="card-kicker">@plan.ChildName</span>
+                                    <h3 class="mb-1">@plan.Title</h3>
+                                </div>
+                                <span class="badge bg-light text-dark border">@plan.Status</span>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(plan.Description))
+                            {
+                                <p class="text-muted small mb-2">@plan.Description</p>
+                            }
+                            <p class="small text-muted mb-2">
+                                Start: @plan.StartDate.ToString("dd MMM yyyy")
+                                @if (plan.EndDate.HasValue)
+                                {
+                                    <span> · End: @plan.EndDate.Value.ToString("dd MMM yyyy")</span>
+                                }
+                            </p>
+                            <div class="mb-3">
+                                <div class="d-flex justify-content-between small mb-1">
+                                    <span>Activity completion (@plan.Progress.CompletedCount of @(plan.Progress.TotalAssigned - plan.Progress.PostponedCount) active)</span>
+                                    <strong>@plan.Progress.CompletionPercentage%</strong>
+                                </div>
+                                <div class="progress" style="height: 8px;">
+                                    <div class="progress-bar" role="progressbar" style="width: @plan.Progress.CompletionPercentage%"></div>
+                                </div>
+                            </div>
+                            <div class="mt-auto pt-2 border-top d-flex justify-content-between align-items-center">
+                                <small class="text-muted">Pending: @plan.Progress.PendingCount · Skipped: @plan.Progress.SkippedCount · Postponed: @plan.Progress.PostponedCount</small>
+                                <a asp-action="Details" asp-route-id="@plan.Id" class="btn btn-outline-primary btn-sm">Manage Plan</a>
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>

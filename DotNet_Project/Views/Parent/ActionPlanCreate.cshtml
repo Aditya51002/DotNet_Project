@@ -1,0 +1,107 @@
+@model DotNet_Project.DTOs.CreateActionPlanRequest
+@using DotNet_Project.DTOs
+@using DotNet_Project.Models
+@{
+    ViewData["Title"] = "Create Action Plan";
+    ViewData["PageClass"] = "dashboard-page";
+    var children = ViewBag.Children as List<ChildProfile> ?? new();
+}
+@section Styles {
+    <link rel="stylesheet" href="~/css/dashboard.css" asp-append-version="true" />
+}
+<div class="dashboard-wrap">
+    <div class="container">
+        <div class="dashboard-top">
+            <div>
+                <a asp-action="Index" class="text-decoration-none small text-muted"><i class="bi bi-arrow-left me-1"></i>Back to Action Plans</a>
+                <h1 class="mt-1">Create Wellbeing Action Plan</h1>
+            </div>
+        </div>
+
+        <div class="dashboard-card">
+            <form method="post" asp-action="Create">
+                @Html.AntiForgeryToken()
+                <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
+
+                <div class="row g-3 mb-3">
+                    <div class="col-md-6">
+                        <label asp-for="ChildProfileId" class="form-label fw-semibold">Child</label>
+                        <select asp-for="ChildProfileId" class="form-select" required>
+                            @foreach (var c in children)
+                            {
+                                <option value="@c.Id">@c.ChildName</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label asp-for="Title" class="form-label fw-semibold">Plan Title</label>
+                        <input asp-for="Title" class="form-control" placeholder="e.g., Calm Evening Routine" required />
+                    </div>
+                    <div class="col-md-6">
+                        <label asp-for="Description" class="form-label fw-semibold">Description</label>
+                        <input asp-for="Description" class="form-control" placeholder="Short overview for you and your child" />
+                    </div>
+                    <div class="col-md-6">
+                        <label asp-for="Goal" class="form-label fw-semibold">Supportive Goal</label>
+                        <input asp-for="Goal" class="form-control" placeholder="e.g., Build a gentle wind-down habit" />
+                    </div>
+                    <div class="col-md-4">
+                        <label asp-for="StartDate" class="form-label fw-semibold">Start Date</label>
+                        <input asp-for="StartDate" type="date" class="form-control" required />
+                    </div>
+                    <div class="col-md-4">
+                        <label asp-for="EndDate" class="form-label fw-semibold">End Date (optional)</label>
+                        <input asp-for="EndDate" type="date" class="form-control" />
+                    </div>
+                    <div class="col-md-4">
+                        <label asp-for="Status" class="form-label fw-semibold">Initial Status</label>
+                        <select asp-for="Status" class="form-select">
+                            <option value="Active">Active</option>
+                            <option value="Draft">Draft</option>
+                        </select>
+                    </div>
+                </div>
+
+                <h4 class="mt-4 mb-3">First Activity</h4>
+                <div class="row g-3 border rounded p-3 mb-4">
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold">Activity Title</label>
+                        <input name="Items[0].Title" class="form-control" placeholder="e.g., 5-Minute Slow Breathing" required />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label fw-semibold">Category</label>
+                        <select name="Items[0].Category" class="form-select">
+                            @foreach (var cat in ActionItemCategories.All)
+                            {
+                                <option value="@cat">@cat</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label fw-semibold">Duration (minutes)</label>
+                        <input name="Items[0].EstimatedDurationMinutes" type="number" min="1" max="180" value="10" class="form-control" />
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label fw-semibold">Instructions for Child</label>
+                        <input name="Items[0].Instructions" class="form-control" placeholder="Step-by-step gentle instructions" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label fw-semibold">Due Date (optional)</label>
+                        <input name="Items[0].DueDate" type="date" class="form-control" />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label fw-semibold">Recurrence</label>
+                        <select name="Items[0].RecurrenceType" class="form-select">
+                            @foreach (var r in RecurrenceTypes.All)
+                            {
+                                <option value="@r">@r</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn btn-primary">Create Action Plan</button>
+            </form>
+        </div>
+    </div>
+</div>

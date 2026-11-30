@@ -2,6 +2,7 @@ using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace DotNet_Project.Services;
 
@@ -12,7 +13,14 @@ public interface IChatService
     Task<List<ChatConversationSummaryDto>> GetConversationsAsync(int childProfileId);
 }
 
-public class ChatService(ApplicationDbContext db, IGeminiAiService geminiService) : IChatService
+public class ChatService(
+    ApplicationDbContext db,
+    IGeminiAiService geminiService,
+    IAIContextService? aiContextService = null,
+    IAIContextFormatter? contextFormatter = null,
+    ILogger<ChatService>? logger = null,
+    IAIMemoryService? aiMemoryService = null,
+    IActionPlanService? actionPlanService = null) : IChatService
 {
     public async Task<ChatSendMessageResponse> SendMessageAsync(int childProfileId, string message, string? conversationId)
     {
@@ -44,7 +52,47 @@ public class ChatService(ApplicationDbContext db, IGeminiAiService geminiService
             .ToListAsync();
         recentHistory.Reverse();
 
-        var replyText = await geminiService.GenerateBuddyReplyAsync(childProfile, message.Trim(), recentHistory);
+        string? formattedContext = null;
+        if (aiContextService is not null && contextFormatter is not null)
+        {
+            try
+            {
+                var childContext = await aiContextService.BuildChildContextAsync(childProfileId);
+                formattedContext = contextFormatter.FormatChildContext(childContext);
+
+                var memories = aiMemoryService is not null
+                    ? await aiMemoryService.GetChildMemoriesAsync(childProfileId)
+                    : new List<AIMemoryItem>();
+                var feedback = actionPlanService is not null
+                    ? await actionPlanService.GetChildFeedbackSummaryAsync(childProfileId)
+                    : null;
+                var memBlock = contextFormatter.FormatMemoryAndFeedback(memories, feedback);
+                if (!string.IsNullOrWhiteSpace(memBlock))
+                {
+                    formattedContext = string.IsNullOrWhiteSpace(formattedContext)
+                        ? memBlock
+                        : $"{formattedContext}\n\n{memBlock}";
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Failed to build child AI context for profile {ChildProfileId}. Proceeding without context.", childProfileId);
+            }
+        }
+
+        var replyText = await geminiService.GenerateBuddyReplyAsync(childProfile, message.Trim(), recentHistory, formattedContext);
+
+        if (aiMemoryService is not null)
+        {
+            try
+            {
+                await aiMemoryService.ExtractAndStoreFromChildTurnAsync(childProfileId, activeConvId, message.Trim(), recentHistory);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Failed to extract child memory for profile {ChildProfileId}.", childProfileId);
+            }
+        }
 
         var buddyMsg = new ChatMessage
         {

@@ -184,6 +184,8 @@ public class ChatMessageRequest
     public string Message { get; set; } = string.Empty;
 
     public string? ConversationId { get; set; }
+
+    public int? ChildProfileId { get; set; }
 }
 
 public class ChatMessageDto

@@ -2,22 +2,41 @@ using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace DotNet_Project.Services;
 
 public interface IParentBuddyService
 {
-    Task<ChatSendMessageResponse> SendMessageAsync(string parentUserId, string message, string? conversationId);
+    Task<ChatSendMessageResponse> SendMessageAsync(string parentUserId, string message, string? conversationId, int? childProfileId = null);
     Task<ChatHistoryResponse> GetHistoryAsync(string parentUserId, string conversationId);
     Task<List<ChatConversationSummaryDto>> GetConversationsAsync(string parentUserId);
 }
 
-public class ParentBuddyService(ApplicationDbContext db, IGeminiAiService geminiService) : IParentBuddyService
+public class ParentBuddyService(
+    ApplicationDbContext db,
+    IGeminiAiService geminiService,
+    IAIContextService? aiContextService = null,
+    IAIContextFormatter? contextFormatter = null,
+    ILogger<ParentBuddyService>? logger = null,
+    IAIMemoryService? aiMemoryService = null,
+    IActionPlanService? actionPlanService = null) : IParentBuddyService
 {
-    public async Task<ChatSendMessageResponse> SendMessageAsync(string parentUserId, string message, string? conversationId)
+    public async Task<ChatSendMessageResponse> SendMessageAsync(string parentUserId, string message, string? conversationId, int? childProfileId = null)
     {
         var parentUser = await db.Users.FirstOrDefaultAsync(u => u.Id == parentUserId)
             ?? throw new KeyNotFoundException("Parent user not found.");
+
+        if (childProfileId.HasValue)
+        {
+            var ownsChild = await db.ChildProfiles
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == childProfileId.Value && c.ParentUserId == parentUserId);
+            if (!ownsChild)
+            {
+                throw new UnauthorizedAccessException("Child profile not found or not owned by parent.");
+            }
+        }
 
         var activeConvId = string.IsNullOrWhiteSpace(conversationId)
             ? $"pconv-{Guid.NewGuid():N}"
@@ -41,7 +60,50 @@ public class ParentBuddyService(ApplicationDbContext db, IGeminiAiService gemini
             .ToListAsync();
         recentHistory.Reverse();
 
-        var replyText = await geminiService.GenerateParentBuddyReplyAsync(parentUser, message.Trim(), recentHistory);
+        string? formattedContext = null;
+        if (contextFormatter is not null)
+        {
+            try
+            {
+                if (childProfileId.HasValue && aiContextService is not null)
+                {
+                    var parentContext = await aiContextService.BuildParentContextAsync(parentUserId, childProfileId.Value);
+                    formattedContext = contextFormatter.FormatParentContext(parentContext);
+                }
+
+                var parentMemories = aiMemoryService is not null
+                    ? await aiMemoryService.GetParentMemoriesAsync(parentUserId)
+                    : new List<AIMemoryItem>();
+                var childFeedback = childProfileId.HasValue && actionPlanService is not null
+                    ? await actionPlanService.GetChildFeedbackSummaryAsync(childProfileId.Value)
+                    : null;
+                var memBlock = contextFormatter.FormatMemoryAndFeedback(parentMemories, childFeedback);
+                if (!string.IsNullOrWhiteSpace(memBlock))
+                {
+                    formattedContext = string.IsNullOrWhiteSpace(formattedContext)
+                        ? memBlock
+                        : $"{formattedContext}\n\n{memBlock}";
+                }
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Failed to build parent AI context. Proceeding without context.");
+            }
+        }
+
+        var replyText = await geminiService.GenerateParentBuddyReplyAsync(parentUser, message.Trim(), recentHistory, formattedContext);
+
+        if (aiMemoryService is not null)
+        {
+            try
+            {
+                await aiMemoryService.ExtractAndStoreFromParentTurnAsync(parentUserId, activeConvId, message.Trim(), recentHistory);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Failed to extract parent memory.");
+            }
+        }
 
         var buddyMsg = new ParentChatMessage
         {

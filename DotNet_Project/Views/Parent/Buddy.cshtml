@@ -30,6 +30,20 @@
                 <h1>Parent Buddy</h1>
                 <p>Ask everyday parenting questions and explore supportive communication ideas. Parent Buddy does not access your child's private chats or journals.</p>
 
+                @if (ViewBag.Children is IReadOnlyList<DotNet_Project.Models.ChildProfile> children && children.Count > 0)
+                {
+                    <div class="mb-3">
+                        <label for="parentBuddyChildSelect" class="form-label small fw-semibold mb-1">Child context (optional)</label>
+                        <select id="parentBuddyChildSelect" class="form-select form-select-sm">
+                            <option value="">General parenting (no specific child)</option>
+                            @foreach (var child in children)
+                            {
+                                <option value="@child.Id">@child.ChildName</option>
+                            }
+                        </select>
+                    </div>
+                }
+
                 <div class="buddy-history-sidebar">
                     <span class="card-kicker mb-2">Your conversations</span>
                     <div class="buddy-conversation-list" id="buddyConversationList">

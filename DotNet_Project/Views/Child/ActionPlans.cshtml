@@ -1,0 +1,110 @@
+@model List<DotNet_Project.DTOs.ActionPlanDetailDto>
+@using DotNet_Project.DTOs
+@{
+    ViewData["Title"] = "My Action Plans";
+    ViewData["PageClass"] = "dashboard-page";
+    var childName = ViewBag.ChildName as string ?? "Friend";
+}
+@section Styles {
+    <link rel="stylesheet" href="~/css/dashboard.css" asp-append-version="true" />
+}
+<div class="dashboard-wrap">
+    <div class="container">
+        <div class="dashboard-top">
+            <div>
+                <a asp-controller="Child" asp-action="Index" class="text-decoration-none small text-muted"><i class="bi bi-arrow-left me-1"></i>Back to My Space</a>
+                <h1 class="mt-1">My Wellbeing Action Plans</h1>
+                <p class="text-muted mb-0">Hi @childName! Every small step counts, and it is always okay to take a break or try again later.</p>
+            </div>
+        </div>
+
+        @if (TempData["ChildActionMessage"] is string msg)
+        {
+            <div class="alert alert-success">@msg</div>
+        }
+        @if (TempData["ChildActionError"] is string err)
+        {
+            <div class="alert alert-warning">@err</div>
+        }
+
+        @if (Model.Count == 0)
+        {
+            <div class="dashboard-card">
+                <h4>No active plans right now</h4>
+                <p class="text-muted mb-0">When your parent shares a wellbeing plan with you, your activities will appear here.</p>
+            </div>
+        }
+        else
+        {
+            foreach (var plan in Model)
+            {
+                <div class="dashboard-card mb-4">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <div>
+                            <span class="card-kicker">Active Plan</span>
+                            <h3 class="mb-1">@plan.Title</h3>
+                            @if (!string.IsNullOrWhiteSpace(plan.Goal))
+                            {
+                                <p class="text-muted small mb-0">Goal: @plan.Goal</p>
+                            }
+                        </div>
+                        <span class="badge bg-light text-dark border">@plan.Progress.CompletedCount of @plan.Progress.TotalAssigned completed</span>
+                    </div>
+
+                    @foreach (var item in plan.Items)
+                    {
+                        var isDoneToday = item.CurrentStatus == ActionItemCompletionStatuses.Completed && item.RecurrenceType == RecurrenceTypes.None;
+                        <div class="border rounded p-3 mt-3">
+                            <div class="d-flex justify-content-between align-items-start gap-2">
+                                <div>
+                                    <h5 class="mb-1">@item.Title</h5>
+                                    <span class="badge bg-light text-dark border">@item.Category</span>
+                                    <span class="badge bg-light text-dark border">~@item.EstimatedDurationMinutes min</span>
+                                    @if (item.DueDate.HasValue)
+                                    {
+                                        <span class="badge bg-light text-dark border">Due @item.DueDate.Value.ToString("dd MMM")</span>
+                                    }
+                                    @if (item.RecurrenceType != RecurrenceTypes.None)
+                                    {
+                                        <span class="badge bg-light text-dark border">@item.RecurrenceType</span>
+                                    }
+                                </div>
+                                <span class="badge @(item.CurrentStatus == "Completed" ? "bg-success" : "bg-secondary")">@item.CurrentStatus</span>
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(item.Instructions))
+                            {
+                                <p class="small text-muted mt-2 mb-2">@item.Instructions</p>
+                            }
+
+                            @if (!isDoneToday)
+                            {
+                                <form method="post" asp-action="CompleteItem" class="row g-2 align-items-center mt-2 pt-2 border-top">
+                                    @Html.AntiForgeryToken()
+                                    <input type="hidden" name="actionItemId" value="@item.Id" />
+                                    <div class="col-md-4">
+                                        <input name="Feedback" class="form-control form-control-sm" maxlength="1000" placeholder="How did this feel? (optional)" />
+                                    </div>
+                                    <div class="col-md-3">
+                                        <select name="HelpfulnessRating" class="form-select form-select-sm">
+                                            <option value="">Rate helpfulness (optional)</option>
+                                            @foreach (var kv in HelpfulnessRatingScale.Labels)
+                                            {
+                                                <option value="@kv.Key">@kv.Value</option>
+                                            }
+                                        </select>
+                                    </div>
+                                    <div class="col-md-5 d-flex gap-2">
+                                        <button type="submit" name="Status" value="Completed" class="btn btn-success btn-sm">Complete</button>
+                                        <button type="submit" name="Status" value="Postponed" class="btn btn-outline-secondary btn-sm">Try Later</button>
+                                        <button type="submit" name="Status" value="Skipped" class="btn btn-outline-secondary btn-sm">Skip</button>
+                                    </div>
+                                </form>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        }
+    </div>
+</div>

@@ -12,7 +12,8 @@ namespace DotNet_Project.Controllers;
 public class ChatController(
     ApplicationDbContext db,
     UserManager<ApplicationUser> userManager,
-    IChatService chatService) : Controller
+    IChatService chatService,
+    IAIMemoryService? aiMemoryService = null) : Controller
 {
     [HttpPost("/Chat/SendMessage")]
     [ValidateAntiForgeryToken]
@@ -53,5 +54,50 @@ public class ChatController(
 
         var history = await chatService.GetHistoryAsync(profile.Id, conversationId);
         return Json(history);
+    }
+
+    [HttpGet("/api/chat/memories")]
+    public async Task<IActionResult> GetMemories()
+    {
+        if (aiMemoryService is null) return Json(Array.Empty<AIMemoryItemDto>());
+        var profile = await User.GetCurrentChildProfileAsync(db, userManager);
+        if (profile is null) return Forbid();
+
+        var items = await aiMemoryService.GetChildMemoriesAsync(profile.Id);
+        return Json(items.Select(m => new AIMemoryItemDto
+        {
+            Id = m.Id,
+            Category = m.Category,
+            Key = m.Key,
+            Value = m.Value,
+            SourceType = m.SourceType,
+            Confidence = m.Confidence,
+            ExpiresAt = m.ExpiresAt,
+            UpdatedAt = m.UpdatedAt
+        }));
+    }
+
+    [HttpPut("/api/chat/memories/{id:int}")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> UpdateMemory([FromRoute] int id, [FromBody] UpdateMemoryValueRequest request)
+    {
+        if (aiMemoryService is null) return NotFound();
+        var profile = await User.GetCurrentChildProfileAsync(db, userManager);
+        if (profile is null) return Forbid();
+
+        var updated = await aiMemoryService.UpdateChildMemoryAsync(profile.Id, id, request?.Value ?? string.Empty);
+        return updated is null ? NotFound() : Json(new { updated.Id, updated.Value, updated.Confidence });
+    }
+
+    [HttpDelete("/api/chat/memories/{id:int}")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteMemory([FromRoute] int id)
+    {
+        if (aiMemoryService is null) return NotFound();
+        var profile = await User.GetCurrentChildProfileAsync(db, userManager);
+        if (profile is null) return Forbid();
+
+        var deleted = await aiMemoryService.DeleteChildMemoryAsync(profile.Id, id);
+        return deleted ? Ok() : NotFound();
     }
 }

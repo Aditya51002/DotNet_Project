@@ -1,0 +1,133 @@
+@model DotNet_Project.DTOs.ActionPlanDetailDto
+@using DotNet_Project.DTOs
+@{
+    ViewData["Title"] = Model.Title;
+    ViewData["PageClass"] = "dashboard-page";
+}
+@section Styles {
+    <link rel="stylesheet" href="~/css/dashboard.css" asp-append-version="true" />
+}
+<div class="dashboard-wrap">
+    <div class="container">
+        <div class="dashboard-top">
+            <div>
+                <a asp-action="Index" class="text-decoration-none small text-muted"><i class="bi bi-arrow-left me-1"></i>Back to Action Plans</a>
+                <h1 class="mt-1">@Model.Title</h1>
+                <p class="text-muted mb-0">For <strong>@Model.ChildName</strong> · Status: <span class="badge bg-light text-dark border">@Model.Status</span></p>
+            </div>
+            <form method="post" asp-action="UpdateStatus" class="d-flex gap-2 align-items-center">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="planId" value="@Model.Id" />
+                <select name="status" class="form-select form-select-sm">
+                    @foreach (var st in ActionPlanStatuses.All)
+                    {
+                        <option value="@st" selected="@(Model.Status == st)">@st</option>
+                    }
+                </select>
+                <button type="submit" class="btn btn-outline-primary btn-sm">Update Status</button>
+            </form>
+        </div>
+
+        @if (TempData["ActionPlanMessage"] is string msg)
+        {
+            <div class="alert alert-success">@msg</div>
+        }
+        @if (TempData["ActionPlanError"] is string err)
+        {
+            <div class="alert alert-danger">@err</div>
+        }
+
+        <div class="row g-4 mb-4">
+            <div class="col-md-8">
+                <div class="dashboard-card h-100">
+                    <h4>Plan Overview</h4>
+                    <p class="mb-1"><strong>Description:</strong> @(string.IsNullOrWhiteSpace(Model.Description) ? "—" : Model.Description)</p>
+                    <p class="mb-1"><strong>Goal:</strong> @(string.IsNullOrWhiteSpace(Model.Goal) ? "—" : Model.Goal)</p>
+                    <p class="mb-0 text-muted small">Dates: @Model.StartDate.ToString("dd MMM yyyy") @(Model.EndDate.HasValue ? $"to {Model.EndDate.Value:dd MMM yyyy}" : "")</p>
+                </div>
+            </div>
+            <div class="col-md-4">
+                <div class="dashboard-card h-100">
+                    <h4>Activity Progress</h4>
+                    <p class="display-6 mb-1">@Model.Progress.CompletionPercentage%</p>
+                    <p class="small text-muted mb-0">
+                        Completed: @Model.Progress.CompletedCount · Pending: @Model.Progress.PendingCount<br />
+                        Skipped: @Model.Progress.SkippedCount · Postponed: @Model.Progress.PostponedCount<br />
+                        Feedback entries: @Model.Progress.FeedbackCount
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <div class="dashboard-card mb-4">
+            <h4 class="mb-3">Activities (@Model.Items.Count)</h4>
+            @foreach (var item in Model.Items)
+            {
+                <div class="border rounded p-3 mb-3">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <h5 class="mb-1">@item.Title</h5>
+                            <span class="badge bg-light text-dark border">@item.Category</span>
+                            <span class="badge bg-light text-dark border">@item.EstimatedDurationMinutes min</span>
+                            <span class="badge bg-light text-dark border">Recurrence: @item.RecurrenceType</span>
+                        </div>
+                        <span class="badge bg-primary">@item.CurrentStatus</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(item.Instructions))
+                    {
+                        <p class="small text-muted mt-2 mb-1">@item.Instructions</p>
+                    }
+                    @if (item.Completions.Count > 0)
+                    {
+                        <div class="mt-2 pt-2 border-top small">
+                            <strong>Child Responses:</strong>
+                            @foreach (var c in item.Completions.Take(3))
+                            {
+                                <div class="text-muted">
+                                    • @c.Status
+                                    @(c.OccurrenceDate != DateOnly.MinValue ? $"({c.OccurrenceDate:dd MMM})" : "")
+                                    @(c.HelpfulnessRating.HasValue ? $"· Rating: {c.HelpfulnessRating}/5" : "")
+                                    @(!string.IsNullOrWhiteSpace(c.Feedback) ? $"· \"{c.Feedback}\"" : "")
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            <h5 class="mt-4 mb-3">Add Another Activity</h5>
+            <form method="post" asp-action="AddItem" class="row g-3">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="planId" value="@Model.Id" />
+                <div class="col-md-4">
+                    <input name="Title" class="form-control form-control-sm" placeholder="Activity title" required />
+                </div>
+                <div class="col-md-3">
+                    <select name="Category" class="form-select form-select-sm">
+                        @foreach (var cat in ActionItemCategories.All)
+                        {
+                            <option value="@cat">@cat</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <input name="EstimatedDurationMinutes" type="number" min="1" max="180" value="10" class="form-control form-control-sm" />
+                </div>
+                <div class="col-md-3">
+                    <select name="RecurrenceType" class="form-select form-select-sm">
+                        @foreach (var r in RecurrenceTypes.All)
+                        {
+                            <option value="@r">@r</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-md-9">
+                    <input name="Instructions" class="form-control form-control-sm" placeholder="Instructions for your child" />
+                </div>
+                <div class="col-md-3">
+                    <button type="submit" class="btn btn-primary btn-sm w-100">Add Activity</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>

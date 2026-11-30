@@ -20,6 +20,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<SupportRequest> SupportRequests => Set<SupportRequest>();
     public DbSet<ParentChatMessage> ParentChatMessages => Set<ParentChatMessage>();
     public DbSet<DailyWellbeingReport> DailyWellbeingReports => Set<DailyWellbeingReport>();
+    public DbSet<WellbeingActionPlan> WellbeingActionPlans => Set<WellbeingActionPlan>();
+    public DbSet<WellbeingActionItem> WellbeingActionItems => Set<WellbeingActionItem>();
+    public DbSet<ActionItemCompletion> ActionItemCompletions => Set<ActionItemCompletion>();
+    public DbSet<ActionPlanSuggestion> ActionPlanSuggestions => Set<ActionPlanSuggestion>();
+    public DbSet<AIMemoryItem> AIMemoryItems => Set<AIMemoryItem>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -133,6 +138,65 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             e.Property(x => x.ErrorCode).HasMaxLength(100);
             e.HasIndex(x => new { x.ChildProfileId, x.ReportDate }).IsUnique();
             e.HasOne(x => x.ChildProfile).WithMany(x => x.DailyWellbeingReports).HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<WellbeingActionPlan>(e =>
+        {
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Description).HasMaxLength(1000);
+            e.Property(x => x.Goal).HasMaxLength(500);
+            e.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            e.HasIndex(x => new { x.ChildProfileId, x.Status });
+            e.HasIndex(x => new { x.CreatedByParentUserId, x.Status });
+            e.HasOne(x => x.ChildProfile).WithMany().HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.CreatedByParentUser).WithMany().HasForeignKey(x => x.CreatedByParentUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<WellbeingActionItem>(e =>
+        {
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Description).HasMaxLength(1000);
+            e.Property(x => x.Instructions).HasMaxLength(2000);
+            e.Property(x => x.Category).HasMaxLength(60).IsRequired();
+            e.Property(x => x.RecurrenceType).HasMaxLength(20).IsRequired();
+            e.HasIndex(x => new { x.ActionPlanId, x.DisplayOrder });
+            e.HasOne(x => x.ActionPlan).WithMany(p => p.Items).HasForeignKey(x => x.ActionPlanId).OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<ActionItemCompletion>(e =>
+        {
+            e.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            e.Property(x => x.Feedback).HasMaxLength(1000);
+            e.HasIndex(x => new { x.ActionItemId, x.ChildProfileId, x.OccurrenceDate }).IsUnique();
+            e.HasIndex(x => new { x.ChildProfileId, x.Status });
+            e.HasOne(x => x.ActionItem).WithMany(i => i.Completions).HasForeignKey(x => x.ActionItemId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.ChildProfile).WithMany().HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<ActionPlanSuggestion>(e =>
+        {
+            e.Property(x => x.SuggestedTitle).HasMaxLength(200).IsRequired();
+            e.Property(x => x.SuggestedDescription).HasMaxLength(1000);
+            e.Property(x => x.SuggestedInstructions).HasMaxLength(1500);
+            e.Property(x => x.Category).HasMaxLength(60).IsRequired();
+            e.Property(x => x.SuggestedFrequency).HasMaxLength(20).IsRequired();
+            e.Property(x => x.Reasoning).HasMaxLength(500);
+            e.Property(x => x.SourceContext).HasMaxLength(1000);
+            e.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ReviewedByParentUserId).HasMaxLength(450);
+            e.HasIndex(x => new { x.ChildProfileId, x.Status, x.GeneratedAt });
+            e.HasOne(x => x.ChildProfile).WithMany().HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<AIMemoryItem>(e =>
+        {
+            e.Property(x => x.OwnerType).HasMaxLength(20).IsRequired();
+            e.Property(x => x.Category).HasMaxLength(50).IsRequired();
+            e.Property(x => x.Key).HasMaxLength(100).IsRequired();
+            e.Property(x => x.Value).HasMaxLength(500).IsRequired();
+            e.Property(x => x.SourceType).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Confidence).HasMaxLength(20).IsRequired();
+            e.Property(x => x.SourceConversationId).HasMaxLength(100);
+            e.HasIndex(x => new { x.OwnerType, x.ChildProfileId, x.Category });
+            e.HasIndex(x => new { x.OwnerType, x.ParentUserId, x.Category });
+            e.HasIndex(x => x.ExpiresAt);
+            e.HasOne(x => x.ChildProfile).WithMany().HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.ParentUser).WithMany().HasForeignKey(x => x.ParentUserId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }
