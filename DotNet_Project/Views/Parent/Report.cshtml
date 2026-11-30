@@ -45,8 +45,13 @@
 @{
     var childName = Model.ChildName;
     var childAge = Model.ChildAge;
-    var grade = Model.GradeOrAgeGroup ?? $"Age {childAge}";
-    var assessmentDate = Model.AssessmentDate;
+    var gradeDisplay = !string.IsNullOrWhiteSpace(Model.GradeOrAgeGroup) &&
+                       !Model.GradeOrAgeGroup.Trim().Equals($"Age {childAge}", StringComparison.OrdinalIgnoreCase)
+        ? $"Age {childAge} · {Model.GradeOrAgeGroup.Trim()}"
+        : $"Age {childAge}";
+    var assessmentDate = DateOnly.TryParse(Model.AssessmentDate, out var parsedReportDate)
+        ? parsedReportDate.ToString("MMMM dd, yyyy")
+        : Model.AssessmentDate;
     var assessmentId = Model.AssessmentId;
     var pattern = Model.OverallPattern;
     var summary = Model.Summary;
@@ -73,7 +78,7 @@
             <div class="report-status"><i class="bi bi-stars"></i> AI-generated · Not professionally reviewed</div>
         </div>
         <div class="report-meta-grid">
-            <div><span>Child</span><strong>@childName</strong><small>Age @childAge · @grade</small></div>
+            <div><span>Child</span><strong>@childName</strong><small>@gradeDisplay</small></div>
             <div><span>Assessment date</span><strong>@assessmentDate</strong><small>Completed</small></div>
             <div><span>Assessment ID</span><strong>MC-@assessmentId</strong><small>10 questions answered</small></div>
         </div>

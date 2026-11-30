@@ -1,6 +1,6 @@
 :root {
   --ink: #26354d;
-  --muted: #6d7a8e;
+  --muted: #526075;
   --blue: #4f7df3;
   --blue-dark: #3b66d4;
   --lavender: #a89adb;
@@ -22,6 +22,46 @@ html {
   font-size: 16px;
   position: relative;
   scroll-behavior: smooth;
+  scroll-padding-bottom: 5.5rem;
+  scroll-padding-top: calc(var(--navbar-height) + 1rem);
+}
+
+.skip-link {
+  background: var(--blue-dark);
+  border-radius: 0 0 10px 0;
+  color: #fff;
+  font-weight: 650;
+  left: 0;
+  padding: .65rem 1rem;
+  position: fixed;
+  top: -100px;
+  transition: top .15s ease;
+  z-index: 2000;
+}
+
+.skip-link:focus {
+  color: #fff;
+  top: 0;
+}
+
+a, button, [role="button"], input[type="submit"], input[type="button"], select {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+:is(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(79, 125, 243, 0.2);
+}
+
+@media (max-width: 767.98px) {
+  .btn, .form-control, .form-select {
+    min-height: 44px;
+  }
+  .btn-sm {
+    min-height: 38px;
+  }
 }
 
 body {
@@ -609,12 +649,12 @@ h2 {
 
 .site-footer {
   background: #29364c;
-  color: #aeb9ca;
+  color: #d6dfec;
   padding: 4.5rem 0 1.5rem;
 }
 
 .site-footer h6 {
-  color: #fff;
+  color: #ffffff;
   font-size: .8rem;
   letter-spacing: .04em;
   margin-bottom: 1.2rem;
@@ -622,14 +662,15 @@ h2 {
 }
 
 .site-footer a:not(.brand-mark) {
-  color: #aeb9ca;
+  color: #d6dfec;
   display: block;
   font-size: .86rem;
   margin-bottom: .65rem;
 }
 
 .site-footer a:hover {
-  color: #fff;
+  color: #ffffff;
+  text-decoration: underline;
 }
 
 .footer-copy {
@@ -835,7 +876,17 @@ h2 {
   }
 }
 
-/* Global Floating MindCare Buddy */
+/* Global Floating MindCare Buddy (Non-overlapping desktop side-drawer + mobile full-screen sheet) */
+body.floating-buddy-open {
+  transition: padding-right .2s ease;
+}
+
+@media (min-width: 992px) {
+  body.floating-buddy-open {
+    padding-right: 400px;
+  }
+}
+
 .floating-buddy-trigger {
   align-items: center;
   background: var(--blue);
@@ -863,18 +914,38 @@ h2 {
 
 .floating-buddy-panel {
   background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  bottom: 5.5rem;
-  box-shadow: 0 20px 50px rgba(38, 53, 77, .16);
+  border-left: 1px solid var(--line);
+  bottom: 0;
+  box-shadow: -8px 0 32px rgba(38, 53, 77, .1);
   display: flex;
   flex-direction: column;
-  max-height: min(540px, calc(100vh - 7rem));
   overflow: hidden;
   position: fixed;
-  right: 1.5rem;
-  width: min(380px, calc(100vw - 2rem));
-  z-index: 1040;
+  right: 0;
+  top: var(--navbar-height);
+  width: 400px;
+  z-index: 1045;
+}
+
+@media (max-width: 991.98px) {
+  body.floating-buddy-open {
+    overflow: hidden;
+  }
+
+  .floating-buddy-panel {
+    border-left: 0;
+    inset: 0;
+    top: 0;
+    width: 100vw;
+    z-index: 1060;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.floating-buddy-open,
+  .floating-buddy-trigger {
+    transition: none !important;
+  }
 }
 
 .floating-buddy-header {

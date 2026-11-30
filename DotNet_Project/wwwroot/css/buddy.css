@@ -133,9 +133,10 @@
 }
 
 .buddy-conv-item.active {
-    background: #fff;
-    border-color: var(--blue);
-    box-shadow: 0 2px 8px rgba(79, 125, 243, 0.15);
+    background: #eef4fe;
+    border-color: #c9d8fb;
+    border-left: 4px solid var(--blue);
+    font-weight: 600;
 }
 
 .buddy-conv-item strong {

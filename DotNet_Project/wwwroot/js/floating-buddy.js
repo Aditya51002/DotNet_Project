@@ -72,15 +72,25 @@ document.addEventListener('DOMContentLoaded', () => {
     const togglePanel = (open) => {
         const shouldOpen = typeof open === 'boolean' ? open : panel.classList.contains('d-none');
         panel.classList.toggle('d-none', !shouldOpen);
+        document.body.classList.toggle('floating-buddy-open', shouldOpen);
+        trigger.classList.toggle('d-none', shouldOpen);
         trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
         if (shouldOpen) {
             loadHistoryOnce();
             input?.focus();
+        } else {
+            trigger.focus();
         }
     };
 
     trigger.addEventListener('click', () => togglePanel());
     closeBtn?.addEventListener('click', () => togglePanel(false));
+    panel.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            togglePanel(false);
+        }
+    });
 
     if (form && input && messages) {
         let isSending = false;
