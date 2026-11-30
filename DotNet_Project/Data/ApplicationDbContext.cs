@@ -27,6 +27,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<AIMemoryItem> AIMemoryItems => Set<AIMemoryItem>();
     public DbSet<VoiceSession> VoiceSessions => Set<VoiceSession>();
     public DbSet<VoiceSessionEvent> VoiceSessionEvents => Set<VoiceSessionEvent>();
+    public DbSet<WorkflowInstance> WorkflowInstances => Set<WorkflowInstance>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -221,6 +222,19 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             e.Property(x => x.Metadata).HasMaxLength(500);
             e.HasIndex(x => new { x.VoiceSessionId, x.OccurredAt });
             e.HasOne(x => x.VoiceSession).WithMany(s => s.Events).HasForeignKey(x => x.VoiceSessionId).OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<WorkflowInstance>(e =>
+        {
+            e.Property(x => x.WorkflowId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            e.Property(x => x.Role).HasMaxLength(20).IsRequired();
+            e.Property(x => x.BuddyMode).HasMaxLength(30).IsRequired();
+            e.Property(x => x.SessionId).HasMaxLength(120).IsRequired();
+            e.Property(x => x.WorkflowType).HasMaxLength(80).IsRequired();
+            e.Property(x => x.State).HasMaxLength(40).IsRequired();
+            e.Property(x => x.CorrelationId).HasMaxLength(64);
+            e.HasIndex(x => x.WorkflowId).IsUnique();
+            e.HasIndex(x => new { x.UserId, x.SessionId, x.State });
         });
     }
 }

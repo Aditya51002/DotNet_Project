@@ -1,6 +1,8 @@
 using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
+using DotNet_Project.Services.Capabilities;
+using DotNet_Project.Services.Capabilities.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -20,7 +22,8 @@ public class ChatService(
     IAIContextFormatter? contextFormatter = null,
     ILogger<ChatService>? logger = null,
     IAIMemoryService? aiMemoryService = null,
-    IActionPlanService? actionPlanService = null) : IChatService
+    IActionPlanService? actionPlanService = null,
+    IActionExecutor? actionExecutor = null) : IChatService
 {
     public async Task<ChatSendMessageResponse> SendMessageAsync(int childProfileId, string message, string? conversationId)
     {
@@ -80,13 +83,71 @@ public class ChatService(
             }
         }
 
-        var replyText = await geminiService.GenerateBuddyReplyAsync(childProfile, message.Trim(), recentHistory, formattedContext);
+        var trimmedMessage = message.Trim();
+        CapabilityExecutionResult? capabilityResult = null;
+        string replyText;
+
+        var capabilityRequest = actionExecutor is not null
+            ? ChildCapabilityIntentDetector.Detect(trimmedMessage, recentHistory, activeConvId)
+            : null;
+
+        if (capabilityRequest is not null && actionExecutor is not null)
+        {
+            var execContext = new CapabilityExecutionContext
+            {
+                UserId = childProfile.ChildUserId ?? string.Empty,
+                Role = "Child",
+                BuddyMode = VoiceModes.ChildBuddy,
+                ChildProfileId = childProfileId,
+                SessionId = activeConvId,
+                CorrelationId = capabilityRequest.CorrelationId,
+                ConfirmedByUser = capabilityRequest.ConfirmedByUser
+            };
+
+            capabilityResult = await actionExecutor.ExecuteAsync(capabilityRequest, execContext);
+
+            if (capabilityResult.CapabilityId == "mood.record" &&
+                capabilityResult.Status == CapabilityExecutionStatus.ValidationFailed)
+            {
+                replyText = "I can help record your mood! How are you feeling right now — Great, Good, Okay, Low, or Worried?";
+            }
+            else if (capabilityResult.CapabilityId == "journal.submit" &&
+                     capabilityResult.Status == CapabilityExecutionStatus.ValidationFailed)
+            {
+                var draftReq = new CapabilityExecutionRequest
+                {
+                    CapabilityId = "journal.draft",
+                    SessionId = activeConvId,
+                    CorrelationId = Guid.NewGuid().ToString("N"),
+                    Parameters = System.Text.Json.JsonSerializer.SerializeToElement(new { topic = "your day" })
+                };
+                capabilityResult = await actionExecutor.ExecuteAsync(draftReq, execContext);
+                replyText = "Let's put your thoughts into a private journal draft first so you can review and confirm before saving.";
+            }
+            else
+            {
+                replyText = string.IsNullOrWhiteSpace(capabilityResult.SpokenSummary)
+                    ? "Here is an activity we can do together."
+                    : capabilityResult.SpokenSummary;
+            }
+        }
+        else
+        {
+            replyText = await geminiService.GenerateBuddyReplyAsync(childProfile, trimmedMessage, recentHistory, formattedContext);
+            if (actionExecutor is not null &&
+                BuddySafetyEvaluator.Classify(trimmedMessage) == BuddySafetyTier.Ordinary &&
+                ChildCapabilityIntentDetector.ShouldOfferBreathing(trimmedMessage) &&
+                !replyText.Contains("breathing", StringComparison.OrdinalIgnoreCase))
+            {
+                replyText = $"{replyText} Would you like to try a short breathing exercise together?";
+            }
+        }
 
         if (aiMemoryService is not null)
         {
             try
             {
-                await aiMemoryService.ExtractAndStoreFromChildTurnAsync(childProfileId, activeConvId, message.Trim(), recentHistory);
+                await aiMemoryService.ExtractAndStoreFromChildTurnAsync(childProfileId, activeConvId, trimmedMessage, recentHistory);
             }
             catch (Exception ex)
             {
@@ -123,7 +184,8 @@ public class ChatService(
                 Message = buddyMsg.Message,
                 ConversationId = buddyMsg.ConversationId,
                 CreatedAt = buddyMsg.CreatedAt
-            }
+            },
+            CapabilityResult = capabilityResult
         };
     }
 

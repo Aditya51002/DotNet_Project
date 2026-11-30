@@ -202,6 +202,7 @@ public class ChatSendMessageResponse
     public string ConversationId { get; set; } = string.Empty;
     public ChatMessageDto UserMessage { get; set; } = new();
     public ChatMessageDto BuddyReply { get; set; } = new();
+    public CapabilityExecutionResult? CapabilityResult { get; set; }
 }
 
 public class ChatHistoryResponse

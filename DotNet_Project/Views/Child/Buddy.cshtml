@@ -1,5 +1,8 @@
 @{ ViewData["Title"] = "MindCare Buddy"; }
-@section Styles { <link rel="stylesheet" href="~/css/buddy.css" asp-append-version="true" /> }
+@section Styles {
+    <link rel="stylesheet" href="~/css/buddy.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/child-capabilities.css" asp-append-version="true" />
+}
 <div class="buddy-page"
      id="buddyApp"
      data-conversations-endpoint="/api/chat/conversations"
@@ -79,4 +82,7 @@
         </div>
     </div>
 </div>
-@section Scripts { <script src="~/js/buddy.js" asp-append-version="true"></script> }
+@section Scripts {
+    <script src="~/js/child-capabilities.js" asp-append-version="true"></script>
+    <script src="~/js/buddy.js" asp-append-version="true"></script>
+}

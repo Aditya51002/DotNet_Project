@@ -1,0 +1,95 @@
+.capability-card {
+    background: #ffffff;
+    border: 1px solid #d9e6f2;
+    border-radius: 16px;
+    padding: 1rem 1.15rem;
+    margin: 0.75rem 0;
+    box-shadow: 0 4px 14px rgba(27, 58, 87, 0.06);
+}
+
+.capability-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+}
+
+.capability-card-title {
+    font-weight: 700;
+    font-size: 0.98rem;
+    color: #1f3b57;
+    margin: 0;
+}
+
+.capability-breathing-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.5rem 0;
+}
+
+.capability-breathing-circle {
+    width: 118px;
+    height: 118px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, #e0f2fe, #93c5fd);
+    border: 3px solid #60a5fa;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    transition: transform 1.2s ease-in-out, background 0.6s ease;
+    color: #1e3a5f;
+    font-weight: 700;
+}
+
+.capability-breathing-circle.phase-inhale {
+    transform: scale(1.18);
+    background: radial-gradient(circle at 30% 30%, #dcfce7, #86efac);
+    border-color: #34d399;
+}
+
+.capability-breathing-circle.phase-hold,
+.capability-breathing-circle.phase-rest {
+    transform: scale(1.12);
+    background: radial-gradient(circle at 30% 30%, #fef9c3, #fde68a);
+    border-color: #f59e0b;
+}
+
+.capability-breathing-circle.phase-exhale {
+    transform: scale(0.92);
+    background: radial-gradient(circle at 30% 30%, #e0e7ff, #a5b4fc);
+    border-color: #818cf8;
+}
+
+.capability-memory-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(48px, 1fr));
+    gap: 0.45rem;
+    margin: 0.6rem 0;
+}
+
+.capability-memory-tile {
+    height: 52px;
+    border-radius: 10px;
+    border: 1px solid #cbd5e1;
+    background: #eff6ff;
+    font-size: 1.25rem;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.capability-memory-tile.matched {
+    background: #dcfce7;
+    border-color: #4ade80;
+}
+
+.capability-memory-tile.flipped {
+    background: #ffffff;
+    border-color: #60a5fa;
+}

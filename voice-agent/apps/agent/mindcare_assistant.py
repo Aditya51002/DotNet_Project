@@ -1,11 +1,19 @@
 """MindCare conversational voice agent supporting Child Buddy and Parent Buddy modes."""
 
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 
 from livekit.agents import Agent, ModelSettings, llm
 
 from apps.agent import mindcare_prompts, safety
+from apps.agent.capabilities import (
+    CapabilityRequest,
+    CapabilityResult,
+    CapabilityStatus,
+    MainAIDecision,
+    detect_capability_intent,
+)
 from apps.agent.language import Language, LanguageTracker
 from apps.agent.memory import ConversationMemory
 from apps.agent.mindcare_client import (
@@ -15,7 +23,10 @@ from apps.agent.mindcare_client import (
     MindCareSessionContext,
 )
 from apps.agent.mindcare_intelligence import MindCareVoiceIntelligence
+from apps.agent.orchestrator import StubWorkerOrchestrator, WorkerOrchestratorProtocol
+from apps.agent.planner import ContextAwarePlanner
 from apps.agent.retrieval import Passages, Retriever, is_small_talk
+from apps.agent.workflows import WorkflowEngine, WorkflowState
 from packages.core.config import Settings
 
 logger = logging.getLogger("mindcare-voice-agent")
@@ -42,6 +53,8 @@ class MindCareAssistant(Agent):
         intelligence: MindCareVoiceIntelligence | None = None,
         memory: ConversationMemory | None = None,
         on_text_fallback: Callable[[str], None] | None = None,
+        orchestrator: WorkerOrchestratorProtocol | None = None,
+        on_capability_result: Callable[[CapabilityResult], None] | None = None,
     ) -> None:
         validated_mode = validate_agent_mode(mode, settings)
         super().__init__(instructions=mindcare_prompts.instructions(validated_mode, settings))
@@ -56,11 +69,17 @@ class MindCareAssistant(Agent):
         self._intelligence = intelligence
         self._memory = memory
         self._on_text_fallback = on_text_fallback
+        self._orchestrator: WorkerOrchestratorProtocol = orchestrator or StubWorkerOrchestrator()
+        self._on_capability_result = on_capability_result
+        self._workflow_engine = WorkflowEngine(self._orchestrator, api_client=api_client)
+        self._planner = ContextAwarePlanner()
         self._last_search: tuple[str, Passages | None] | None = None
         self._language = LanguageTracker()
         self._stt_language: str | None = None
         self._session_context: MindCareSessionContext | None = None
         self._long_term_memories: list[MindCareMemoryItem] = []
+        self._pending_confirmation_id: str | None = None
+        self._pending_offer: str | None = None
 
     @property
     def mode(self) -> AgentMode:
@@ -83,6 +102,7 @@ class MindCareAssistant(Agent):
         if ctx is not None:
             self._session_context = ctx
             self._long_term_memories = ctx.memories[: self._settings.mindcare_memory_limit]
+            await self._workflow_engine.recover_session(self._session_id)
             return
 
         # Fallback: try fetching memories independently if context endpoint returned None
@@ -118,6 +138,134 @@ class MindCareAssistant(Agent):
         if current != previous:
             logger.info("language changed", extra={"from": previous.value, "to": current.value})
 
+    async def evaluate_capability(self, user_text: str) -> MainAIDecision:
+        """Decide whether a user turn requires a workflow, capability, or normal conversation."""
+        lang = self._language.preview(user_text, self._stt_language)
+        session_id = self._session_id or "local-session"
+        user_id = self._user_id or "local-user"
+
+        if safety.classify_utterance(user_text) == safety.SafetyTier.IMMEDIATE_DANGER:
+            active_wf = self._workflow_engine.get_active_for_session(session_id)
+            if active_wf is not None:
+                await self._workflow_engine.cancel(active_wf.workflow_id)
+            return MainAIDecision(
+                requires_capability=True,
+                conversational_reply=safety.immediate_danger_response(self._mode, lang),
+            )
+
+        active_wf = self._workflow_engine.get_active_for_session(session_id)
+        if active_wf is not None:
+            if re.search(r"\b(cancel|stop|quit|nevermind|never mind)\b", user_text, re.IGNORECASE):
+                wf_res = await self._workflow_engine.cancel(active_wf.workflow_id)
+                return MainAIDecision(requires_capability=True, conversational_reply=wf_res.spoken_summary)
+            skip = bool(re.search(r"\b(skip|next|pass)\b", user_text, re.IGNORECASE))
+            confirmed = bool(re.search(r"\b(yes|yeah|sure|confirm|go ahead|haan|हाँ)\b", user_text, re.IGNORECASE))
+            wf_res = await self._workflow_engine.handle_user_input(
+                active_wf.workflow_id, user_text, confirmed=confirmed, skip=skip
+            )
+            if wf_res.step_result is not None and self._on_capability_result is not None:
+                self._on_capability_result(wf_res.step_result)
+            return MainAIDecision(requires_capability=True, conversational_reply=wf_res.spoken_summary)
+
+        plan = self._planner.plan(
+            user_text=user_text,
+            mode=self._mode,
+            language=lang,
+            session_context=self._session_context,
+            memories=self._long_term_memories,
+            has_active_workflow=False,
+        )
+        if plan.selected_type == "workflow" and plan.selected_name in (
+            "calm_relax_routine",
+            "daily_wellbeing_routine",
+            "journal_guided_routine",
+        ):
+            wf_res = await self._workflow_engine.start_workflow(
+                workflow_type=plan.selected_name,
+                user_id=user_id,
+                mode=self._mode,
+                session_id=session_id,
+                child_profile_id=self._child_profile_id,
+                language=lang,
+                user_utterance=user_text,
+            )
+            if wf_res.step_result is not None and self._on_capability_result is not None:
+                self._on_capability_result(wf_res.step_result)
+            return MainAIDecision(requires_capability=True, conversational_reply=wf_res.spoken_summary)
+        if self._pending_confirmation_id is not None:
+            pending_id = self._pending_confirmation_id
+            self._pending_confirmation_id = None
+            if re.search(r"\b(yes|confirm|go ahead|please send|haan|हाँ)\b", user_text, re.IGNORECASE):
+                if hasattr(self._orchestrator, "confirm_and_dispatch"):
+                    confirmed_res = await self._orchestrator.confirm_and_dispatch(  # type: ignore[attr-defined]
+                        pending_id,
+                        self._user_id or "local-user",
+                        self._session_id or "local-session",
+                    )
+                    if self._on_capability_result is not None:
+                        self._on_capability_result(confirmed_res)
+                    return MainAIDecision(
+                        requires_capability=True,
+                        conversational_reply=confirmed_res.spoken_summary,
+                    )
+
+        req: CapabilityRequest | None = None
+        if self._pending_offer == "breathing.start":
+            self._pending_offer = None
+            if re.search(r"\b(yes|yeah|sure|ok|okay|please|haan|हाँ)\b", user_text, re.IGNORECASE):
+                req = CapabilityRequest(
+                    session_id=self._session_id or "local-session",
+                    mode=self._mode,
+                    user_id=self._user_id or "local-user",
+                    child_profile_id=self._child_profile_id,
+                    capability="breathing.start",
+                    parameters={"style": "Gentle", "durationMinutes": 3},
+                    language=lang,
+                    rationale="Child accepted offered breathing exercise.",
+                )
+
+        if req is None:
+            req = detect_capability_intent(
+                text=user_text,
+                mode=self._mode,
+                session_id=self._session_id or "local-session",
+                user_id=self._user_id or "local-user",
+                child_profile_id=self._child_profile_id,
+                language=lang,
+            )
+
+        if req is None:
+            if self._mode == "child_buddy" and re.search(
+                r"\b(i feel stressed|i am stressed|feeling stressed|i feel anxious|i am nervous)\b",
+                user_text,
+                re.IGNORECASE,
+            ):
+                self._pending_offer = "breathing.start"
+                return MainAIDecision(
+                    requires_capability=True,
+                    conversational_reply="It sounds like a lot is on your mind. Would you like to try a short breathing exercise together?",
+                )
+            return MainAIDecision(requires_capability=False)
+
+        result = await self._orchestrator.dispatch(req)
+        if result.status == CapabilityStatus.NEEDS_CONFIRMATION:
+            self._pending_confirmation_id = req.request_id
+        if self._on_capability_result is not None:
+            self._on_capability_result(result)
+        reply = (
+            result.clarification_question
+            or result.confirmation_prompt
+            or result.spoken_summary
+            or None
+        )
+        if result.status == CapabilityStatus.UNAVAILABLE and not reply:
+            reply = None
+        return MainAIDecision(
+            requires_capability=True,
+            capability_request=req,
+            conversational_reply=reply,
+        )
+
     async def llm_node(
         self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: ModelSettings
     ) -> AsyncIterator[llm.ChatChunk]:
@@ -141,6 +289,17 @@ class MindCareAssistant(Agent):
                 delta=llm.ChoiceDelta(
                     role="assistant",
                     content=safety.immediate_danger_response(self._mode, lang),
+                ),
+            )
+            return
+
+        decision = await self.evaluate_capability(last_text)
+        if decision.requires_capability and decision.conversational_reply:
+            yield llm.ChatChunk(
+                id="capability-orchestrator",
+                delta=llm.ChoiceDelta(
+                    role="assistant",
+                    content=safety.validate_output(decision.conversational_reply, self._mode),
                 ),
             )
             return

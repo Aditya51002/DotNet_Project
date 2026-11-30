@@ -247,7 +247,7 @@ public class AIMemoryService(ApplicationDbContext db) : IAIMemoryService
         List<ChatMessage> history,
         CancellationToken cancellationToken = default)
     {
-        if (!IsSafeMemoryCandidate(userMessage)) return;
+        if (ContainsDoNotRememberDirective(userMessage) || !IsSafeMemoryCandidate(userMessage)) return;
 
         foreach (var candidate in ExtractPreferencesFromText(userMessage))
         {
@@ -285,7 +285,7 @@ public class AIMemoryService(ApplicationDbContext db) : IAIMemoryService
         List<ParentChatMessage> history,
         CancellationToken cancellationToken = default)
     {
-        if (!IsSafeMemoryCandidate(userMessage)) return;
+        if (ContainsDoNotRememberDirective(userMessage) || !IsSafeMemoryCandidate(userMessage)) return;
 
         foreach (var candidate in ExtractPreferencesFromText(userMessage))
         {
@@ -314,6 +314,17 @@ public class AIMemoryService(ApplicationDbContext db) : IAIMemoryService
                 }, "ConversationSummary", conversationId, cancellationToken);
             }
         }
+    }
+
+    private static bool ContainsDoNotRememberDirective(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var lower = value.ToLowerInvariant();
+        return lower.Contains("don't remember") ||
+               lower.Contains("do not remember") ||
+               lower.Contains("forget that") ||
+               lower.Contains("forget this") ||
+               lower.Contains("do not store");
     }
 
     public bool IsSafeMemoryCandidate(string? value)
@@ -364,6 +375,41 @@ public class AIMemoryService(ApplicationDbContext db) : IAIMemoryService
                 Category = AIMemoryCategories.CommunicationPreference,
                 Key = "reply_length",
                 Value = "Prefers short, simple replies",
+                Confidence = AIMemoryConfidence.Inferred,
+                ExpiresAt = DateTime.UtcNow.AddDays(90)
+            });
+        }
+
+        if (lower.Contains("breathing helps") || lower.Contains("prefer breathing"))
+        {
+            results.Add(new UpsertMemoryRequest
+            {
+                Category = AIMemoryCategories.ActivityPreference,
+                Key = "preferred_activity",
+                Value = "Breathing exercises",
+                Confidence = AIMemoryConfidence.Inferred,
+                ExpiresAt = DateTime.UtcNow.AddDays(90)
+            });
+        }
+
+        if (lower.Contains("speak in hindi") || lower.Contains("talk in hindi"))
+        {
+            results.Add(new UpsertMemoryRequest
+            {
+                Category = AIMemoryCategories.CommunicationPreference,
+                Key = "language_preference",
+                Value = "Hindi",
+                Confidence = AIMemoryConfidence.Inferred,
+                ExpiresAt = DateTime.UtcNow.AddDays(90)
+            });
+        }
+        else if (lower.Contains("hinglish"))
+        {
+            results.Add(new UpsertMemoryRequest
+            {
+                Category = AIMemoryCategories.CommunicationPreference,
+                Key = "language_preference",
+                Value = "Hinglish",
                 Confidence = AIMemoryConfidence.Inferred,
                 ExpiresAt = DateTime.UtcNow.AddDays(90)
             });

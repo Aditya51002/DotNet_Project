@@ -294,6 +294,69 @@ class MindCareApiClient:
         )
         return res is not None
 
+    async def execute_capability(
+        self,
+        capability_id: str,
+        parameters: dict,
+        session_id: str,
+        correlation_id: str,
+        confirmed_by_user: bool = False,
+        child_profile_id: int | None = None,
+    ) -> dict | None:
+        """Execute an approved capability via ASP.NET POST /api/capabilities/execute."""
+        if not self._base_url:
+            return None
+        url = f"{self._base_url}/api/capabilities/execute"
+        session = await self._get_session()
+        payload: dict = {
+            "capabilityId": capability_id,
+            "parameters": parameters,
+            "sessionId": session_id,
+            "correlationId": correlation_id,
+            "confirmedByUser": confirmed_by_user,
+        }
+        if child_profile_id is not None:
+            payload["childProfileId"] = child_profile_id
+
+        try:
+            async with session.post(url, json=payload, headers=self._headers()) as resp:
+                data = await resp.json()
+                return data if isinstance(data, dict) else None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+            logger.warning("capability execute %s failed: %s", capability_id, type(error).__name__)
+            return None
+
+    async def save_workflow_state(
+        self,
+        workflow_id: str,
+        session_id: str,
+        workflow_type: str,
+        state: str,
+        current_step_index: int,
+        steps: list[dict],
+        correlation_id: str,
+        child_profile_id: int | None = None,
+    ) -> dict | None:
+        import json
+
+        payload: dict = {
+            "workflowId": workflow_id,
+            "sessionId": session_id,
+            "workflowType": workflow_type,
+            "state": state,
+            "currentStepIndex": current_step_index,
+            "stepsJson": json.dumps(steps),
+            "correlationId": correlation_id,
+        }
+        if child_profile_id is not None:
+            payload["childProfileId"] = child_profile_id
+        res = await self._request("POST", "/api/capabilities/workflows", payload)
+        return res if isinstance(res, dict) else None
+
+    async def get_session_workflows(self, session_id: str) -> list[dict]:
+        res = await self._request("GET", f"/api/capabilities/workflows/session/{session_id}")
+        return res if isinstance(res, list) else []
+
     async def aclose(self) -> None:
         if self._owns_session and self._session is not None:
             await self._session.close()

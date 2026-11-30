@@ -212,6 +212,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (data.buddyReply?.message) {
                     renderMessage(data.buddyReply.message, 'bot');
                 }
+                if (data.capabilityResult && window.MindCareChildCapabilities) {
+                    window.MindCareChildCapabilities.render(messages, data.capabilityResult, {
+                        getCsrfToken,
+                        sessionId: data.conversationId || activeId
+                    });
+                }
                 await refreshConversationList(false);
             } else {
                 renderMessage("I'm listening and right here with you. Please try sending your message again.", 'bot');

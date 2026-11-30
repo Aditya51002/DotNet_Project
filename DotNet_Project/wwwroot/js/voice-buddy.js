@@ -291,6 +291,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     const data = JSON.parse(new TextDecoder().decode(bytes));
                     if (topic === 'text_fallback' && data.text) {
                         appendTranscript('assistant', data.text);
+                    } else if (topic === 'capability_result' && window.MindCareChildCapabilities) {
+                        const host = document.getElementById('voiceCapabilityHost');
+                        if (host) {
+                            window.MindCareChildCapabilities.render(host, data, {
+                                getCsrfToken,
+                                sessionId: activeSession?.sessionId || ''
+                            });
+                        }
                     }
                 } catch {}
             });

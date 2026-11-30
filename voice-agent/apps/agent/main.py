@@ -31,6 +31,7 @@ from apps.agent.memory import ConversationMemory
 from apps.agent.mindcare_assistant import MindCareAssistant, validate_agent_mode
 from apps.agent.mindcare_client import MindCareApiClient, VoiceSessionMetadata
 from apps.agent.mindcare_intelligence import MindCareVoiceIntelligence, VoiceTurn
+from apps.agent.orchestrator import CapabilityRegistry, WorkerOrchestrator, build_child_orchestrator
 from apps.agent.retrieval import ApiRetriever
 from packages.core.config import DISPATCH_NAME, MINDCARE_DISPATCH_NAME, ROOT, Settings, get_settings
 from packages.core.leads.store import LeadStore
@@ -254,6 +255,12 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
         intelligence=intelligence,
         memory=memory,
         on_text_fallback=lambda text: publish("text_fallback", {"text": text, "mode": mode}),
+        orchestrator=(
+            build_child_orchestrator(api_client)
+            if mode == "child_buddy"
+            else WorkerOrchestrator(registry=CapabilityRegistry())
+        ),
+        on_capability_result=lambda res: publish("capability_result", res.model_dump(mode="json")),
     )
     last_agent_message = ""
 

@@ -4,6 +4,7 @@
 }
 @section Styles {
     <link rel="stylesheet" href="~/css/voice-buddy.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/child-capabilities.css" asp-append-version="true" />
 }
 <div class="voice-buddy-wrap" id="voiceBuddyApp" data-voice-mode="ChildBuddy" data-fallback-url="/Child/Buddy">
     <div class="container">
@@ -79,6 +80,7 @@
                 <div class="voice-transcript mt-2" id="voiceTranscript" aria-live="polite" aria-label="Voice transcript">
                     <p class="text-muted small mb-0" data-empty-hint>Press "Start Voice Conversation" when you feel ready to talk.</p>
                 </div>
+                <div id="voiceCapabilityHost" class="mt-2" aria-live="polite"></div>
                 <div id="voiceAudioHost" class="visually-hidden"></div>
             </section>
         </div>
@@ -86,5 +88,6 @@
 </div>
 @section Scripts {
     <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.11.4/dist/livekit-client.umd.min.js"></script>
+    <script src="~/js/child-capabilities.js" asp-append-version="true"></script>
     <script src="~/js/voice-buddy.js" asp-append-version="true"></script>
 }
