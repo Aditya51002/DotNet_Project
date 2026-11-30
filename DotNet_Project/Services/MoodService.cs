@@ -11,7 +11,9 @@ public interface IMoodService
     Task<MoodTodayResponse> GetTodayEntriesAsync(int childProfileId);
 }
 
-public class MoodService(ApplicationDbContext db) : IMoodService
+public class MoodService(
+    ApplicationDbContext db,
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : IMoodService
 {
     private static readonly HashSet<string> ValidMoods = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -35,6 +37,11 @@ public class MoodService(ApplicationDbContext db) : IMoodService
 
         db.MoodEntries.Add(entry);
         await db.SaveChangesAsync();
+
+        if (dailyAnalysisService is not null)
+        {
+            await dailyAnalysisService.MarkTodayReportStaleAsync(childProfileId);
+        }
 
         return (new MoodResponse
         {

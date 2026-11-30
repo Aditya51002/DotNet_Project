@@ -274,6 +274,67 @@ namespace DotNet_Project.Data.Migrations
                     b.ToTable("ChildProfiles");
                 });
 
+            modelBuilder.Entity("DotNet_Project.Models.DailyWellbeingReport", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ChildProfileId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ChildReportJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DataCoverageJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EvidenceSnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("GeneratedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GenerationStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("LastAttemptedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ModelName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ParentSummaryJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PromptVersion")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildProfileId", "ReportDate")
+                        .IsUnique();
+
+                    b.ToTable("DailyWellbeingReports");
+                });
+
             modelBuilder.Entity("DotNet_Project.Models.ExerciseSession", b =>
                 {
                     b.Property<int>("Id")
@@ -742,6 +803,17 @@ namespace DotNet_Project.Data.Migrations
                     b.Navigation("ParentUser");
                 });
 
+            modelBuilder.Entity("DotNet_Project.Models.DailyWellbeingReport", b =>
+                {
+                    b.HasOne("DotNet_Project.Models.ChildProfile", "ChildProfile")
+                        .WithMany("DailyWellbeingReports")
+                        .HasForeignKey("ChildProfileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ChildProfile");
+                });
+
             modelBuilder.Entity("DotNet_Project.Models.ExerciseSession", b =>
                 {
                     b.HasOne("DotNet_Project.Models.ChildProfile", "ChildProfile")
@@ -905,6 +977,8 @@ namespace DotNet_Project.Data.Migrations
                     b.Navigation("Assessments");
 
                     b.Navigation("ChatMessages");
+
+                    b.Navigation("DailyWellbeingReports");
 
                     b.Navigation("ExerciseSessions");
 

@@ -1,6 +1,7 @@
 using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
+using DotNet_Project.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -13,7 +14,8 @@ namespace DotNet_Project.Controllers;
 [Authorize(Roles = "Child")]
 public class RelaxationApiController(
     ApplicationDbContext db,
-    UserManager<ApplicationUser> userManager) : ControllerBase
+    UserManager<ApplicationUser> userManager,
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : ControllerBase
 {
     private static readonly Dictionary<string, string> AllowedTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -56,6 +58,11 @@ public class RelaxationApiController(
 
         db.ExerciseSessions.Add(session);
         await db.SaveChangesAsync();
+
+        if (session.WasCompleted && dailyAnalysisService is not null)
+        {
+            await dailyAnalysisService.MarkTodayReportStaleAsync(profile.Id);
+        }
 
         return StatusCode(StatusCodes.Status201Created, new ExerciseSessionDto
         {

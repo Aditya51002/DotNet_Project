@@ -18,4 +18,5 @@ public class ChildProfile
     public ICollection<ChatMessage> ChatMessages { get; set; } = new List<ChatMessage>();
     public ICollection<ExerciseSession> ExerciseSessions { get; set; } = new List<ExerciseSession>();
     public ICollection<WeeklyInsight> WeeklyInsights { get; set; } = new List<WeeklyInsight>();
+    public ICollection<DailyWellbeingReport> DailyWellbeingReports { get; set; } = new List<DailyWellbeingReport>();
 }

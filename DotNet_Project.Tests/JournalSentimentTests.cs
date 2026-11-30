@@ -185,6 +185,15 @@ public class JournalSentimentTests
 
         public Task<WeeklyInsightAiResult?> GenerateWeeklyInsightAsync(WeeklyAggregationResult aggregation, CancellationToken cancellationToken = default) =>
             Task.FromResult<WeeklyInsightAiResult?>(null);
+
+        public Task<SharedWellbeingAnalysisDto?> GenerateSharedWellbeingAnalysisAsync(WellbeingEvidenceSnapshot evidence, int childAge, string gradeOrAgeGroup, CancellationToken cancellationToken = default) =>
+            Task.FromResult<SharedWellbeingAnalysisDto?>(null);
+
+        public Task<ChildDailyReportDto?> GenerateChildDailyReportAsync(SharedWellbeingAnalysisDto sharedAnalysis, WellbeingEvidenceSnapshot evidence, string childName, int childAge, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ChildDailyReportDto?>(null);
+
+        public Task<ParentDailySummaryDto?> GenerateParentDailySummaryAsync(SharedWellbeingAnalysisDto sharedAnalysis, ParentSafeWellbeingEvidenceDto parentSafeEvidence, string childName, int childAge, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ParentDailySummaryDto?>(null);
     }
 }
 
@@ -331,5 +340,14 @@ public class JournalSentimentIntegrationTests
 
         public Task<WeeklyInsightAiResult?> GenerateWeeklyInsightAsync(WeeklyAggregationResult aggregation, CancellationToken cancellationToken = default) =>
             Task.FromResult<WeeklyInsightAiResult?>(null);
+
+        public Task<SharedWellbeingAnalysisDto?> GenerateSharedWellbeingAnalysisAsync(WellbeingEvidenceSnapshot evidence, int childAge, string gradeOrAgeGroup, CancellationToken cancellationToken = default) =>
+            Task.FromResult<SharedWellbeingAnalysisDto?>(null);
+
+        public Task<ChildDailyReportDto?> GenerateChildDailyReportAsync(SharedWellbeingAnalysisDto sharedAnalysis, WellbeingEvidenceSnapshot evidence, string childName, int childAge, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ChildDailyReportDto?>(null);
+
+        public Task<ParentDailySummaryDto?> GenerateParentDailySummaryAsync(SharedWellbeingAnalysisDto sharedAnalysis, ParentSafeWellbeingEvidenceDto parentSafeEvidence, string childName, int childAge, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ParentDailySummaryDto?>(null);
     }
 }

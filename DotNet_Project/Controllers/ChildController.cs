@@ -1,6 +1,8 @@
 using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
+using DotNet_Project.Services;
+using DotNet_Project.ViewModels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -12,7 +14,8 @@ namespace DotNet_Project.Controllers;
 public class ChildController(
     ApplicationDbContext db,
     UserManager<ApplicationUser> userManager,
-    DotNet_Project.Services.ISupportRequestService? supportRequestService = null) : Controller
+    ISupportRequestService? supportRequestService = null,
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : Controller
 {
     public async Task<IActionResult> Index()
     {
@@ -96,6 +99,71 @@ public class ChildController(
     public IActionResult Grounding() => View("~/Views/Child/Grounding.cshtml");
 
     public IActionResult Affirmations() => View("~/Views/Child/Affirmations.cshtml");
+
+    [HttpGet]
+    public async Task<IActionResult> DailyInsights(string? date = null)
+    {
+        var profile = await User.GetCurrentChildProfileAsync(db, userManager);
+        if (profile is null) return Forbid();
+
+        DateOnly? parsedDate = null;
+        if (!string.IsNullOrWhiteSpace(date) && DateOnly.TryParse(date, out var d))
+        {
+            parsedDate = d;
+        }
+
+        var result = dailyAnalysisService is not null
+            ? await dailyAnalysisService.GetOrGenerateDailyReportAsync(profile.Id, parsedDate)
+            : null;
+        var history = dailyAnalysisService is not null
+            ? await dailyAnalysisService.GetChildHistoryAsync(profile.Id)
+            : new List<ChildDailyReportHistoryItem>();
+
+        var themes = new List<string>();
+        if (result?.EvidenceSnapshot is not null)
+        {
+            themes.AddRange(result.EvidenceSnapshot.MoodDistribution.Select(kv => $"{kv.Key} ({kv.Value})"));
+            themes.AddRange(result.EvidenceSnapshot.EmotionIndicatorCounts.Select(kv => $"{kv.Key} ({kv.Value})"));
+        }
+
+        var vm = new ChildDailyInsightsViewModel
+        {
+            ChildName = profile.ChildName,
+            ReportDate = result?.ReportDate ?? parsedDate ?? DateOnly.FromDateTime(DateTime.UtcNow),
+            GenerationStatus = result?.GenerationStatus ?? DailyReportStatuses.Failed,
+            GeneratedAt = result?.GeneratedAt,
+            Report = result?.ChildReport,
+            EmotionThemes = themes.Take(6).ToList(),
+            History = history,
+            StatusMessage = TempData["DailyInsightMessage"] as string
+        };
+
+        return View("~/Views/Child/DailyInsights.cshtml", vm);
+    }
+
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> RegenerateDailyInsights(string? date = null)
+    {
+        var profile = await User.GetCurrentChildProfileAsync(db, userManager);
+        if (profile is null) return Forbid();
+
+        DateOnly? parsedDate = null;
+        if (!string.IsNullOrWhiteSpace(date) && DateOnly.TryParse(date, out var d))
+        {
+            parsedDate = d;
+        }
+
+        if (dailyAnalysisService is not null)
+        {
+            var res = await dailyAnalysisService.GetOrGenerateDailyReportAsync(profile.Id, parsedDate, forceRegenerate: true);
+            if (res?.CooldownActive == true)
+            {
+                TempData["DailyInsightMessage"] = $"Please wait {res.CooldownRemainingSeconds} seconds before refreshing again.";
+            }
+        }
+
+        return RedirectToAction(nameof(DailyInsights), new { date });
+    }
 
     [HttpPost, ValidateAntiForgeryToken]
     public async Task<IActionResult> CreateSupportRequest(string? reason, string? message)

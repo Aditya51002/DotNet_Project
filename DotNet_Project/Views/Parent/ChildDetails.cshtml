@@ -79,10 +79,22 @@
             <span class="card-kicker">Wellbeing &amp; activity</span>
             <div class="d-flex flex-wrap gap-2 mt-2">
                 <a asp-action="DailyActivity" asp-route-childId="@Model.Id" class="btn btn-primary btn-sm">Daily Activity <i class="bi bi-activity ms-1"></i></a>
+                <a asp-action="DailyWellbeingSummary" asp-route-childId="@Model.Id" class="btn btn-outline-primary btn-sm">Daily Wellbeing Summary</a>
                 <a asp-action="WeeklyInsights" asp-route-childId="@Model.Id" class="btn btn-outline-primary btn-sm">Weekly Insights</a>
                 <a asp-action="ChatHistory" asp-route-childId="@Model.Id" class="btn btn-outline-secondary btn-sm">Buddy Conversations</a>
                 <a asp-action="History" asp-route-childId="@Model.Id" class="btn btn-outline-secondary btn-sm">Assessment History</a>
                 <a asp-action="Report" asp-route-childId="@Model.Id" class="btn btn-outline-secondary btn-sm">Latest AI Report</a>
+            </div>
+        </div>
+
+        <div class="dashboard-card mt-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+                <div>
+                    <span class="card-kicker">AI-Generated · Parent-Safe</span>
+                    <h3 class="mb-1">Daily Wellbeing Summary</h3>
+                    <p class="text-muted mb-0">View @Model.ChildName's daily non-diagnostic wellbeing overview, data coverage, and practical support ideas.</p>
+                </div>
+                <a asp-action="DailyWellbeingSummary" asp-route-childId="@Model.Id" class="btn btn-outline-primary btn-sm">Open Daily Summary <i class="bi bi-arrow-right ms-1"></i></a>
             </div>
         </div>
 

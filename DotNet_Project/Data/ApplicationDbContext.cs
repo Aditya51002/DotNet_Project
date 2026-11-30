@@ -19,6 +19,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<WeeklyInsight> WeeklyInsights => Set<WeeklyInsight>();
     public DbSet<SupportRequest> SupportRequests => Set<SupportRequest>();
     public DbSet<ParentChatMessage> ParentChatMessages => Set<ParentChatMessage>();
+    public DbSet<DailyWellbeingReport> DailyWellbeingReports => Set<DailyWellbeingReport>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -123,6 +124,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             e.Property(x => x.Message).HasMaxLength(2000).IsRequired();
             e.HasIndex(x => new { x.ParentUserId, x.ConversationId, x.CreatedAt });
             e.HasOne(x => x.ParentUser).WithMany().HasForeignKey(x => x.ParentUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<DailyWellbeingReport>(e =>
+        {
+            e.Property(x => x.GenerationStatus).HasMaxLength(40).IsRequired();
+            e.Property(x => x.PromptVersion).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ModelName).HasMaxLength(100).IsRequired();
+            e.Property(x => x.ErrorCode).HasMaxLength(100);
+            e.HasIndex(x => new { x.ChildProfileId, x.ReportDate }).IsUnique();
+            e.HasOne(x => x.ChildProfile).WithMany(x => x.DailyWellbeingReports).HasForeignKey(x => x.ChildProfileId).OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

@@ -12,7 +12,10 @@ public interface IAssessmentService
     Task<AssessmentAnswersResponse?> GetAnswersAsync(int assessmentId, int? childProfileId = null, string? parentUserId = null);
 }
 
-public class AssessmentService(ApplicationDbContext db, IAIReportService reportService) : IAssessmentService
+public class AssessmentService(
+    ApplicationDbContext db,
+    IAIReportService reportService,
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : IAssessmentService
 {
     public async Task<(AssessmentSubmitResponse? Response, Dictionary<string, List<string>>? Errors)> SubmitAsync(int childProfileId, AssessmentSubmitRequest request)
     {
@@ -82,6 +85,11 @@ public class AssessmentService(ApplicationDbContext db, IAIReportService reportS
         catch
         {
             // Even if AI report generation fails or is delayed, the assessment submission succeeds
+        }
+
+        if (dailyAnalysisService is not null)
+        {
+            await dailyAnalysisService.MarkTodayReportStaleAsync(childProfileId);
         }
 
         return (new AssessmentSubmitResponse

@@ -16,6 +16,9 @@ public interface IGeminiAiService
     Task<string> GenerateParentBuddyReplyAsync(ApplicationUser parentUser, string userMessage, List<ParentChatMessage> conversationHistory);
     Task<JournalSentimentResult?> AnalyzeJournalSentimentAsync(string journalText, CancellationToken cancellationToken = default);
     Task<WeeklyInsightAiResult?> GenerateWeeklyInsightAsync(WeeklyAggregationResult aggregation, CancellationToken cancellationToken = default);
+    Task<SharedWellbeingAnalysisDto?> GenerateSharedWellbeingAnalysisAsync(WellbeingEvidenceSnapshot evidence, int childAge, string gradeOrAgeGroup, CancellationToken cancellationToken = default);
+    Task<ChildDailyReportDto?> GenerateChildDailyReportAsync(SharedWellbeingAnalysisDto sharedAnalysis, WellbeingEvidenceSnapshot evidence, string childName, int childAge, CancellationToken cancellationToken = default);
+    Task<ParentDailySummaryDto?> GenerateParentDailySummaryAsync(SharedWellbeingAnalysisDto sharedAnalysis, ParentSafeWellbeingEvidenceDto parentSafeEvidence, string childName, int childAge, CancellationToken cancellationToken = default);
 }
 
 public class GeminiAiService(
@@ -524,6 +527,151 @@ public class GeminiAiService(
         }
     }
 
+    public async Task<SharedWellbeingAnalysisDto?> GenerateSharedWellbeingAnalysisAsync(
+        WellbeingEvidenceSnapshot evidence,
+        int childAge,
+        string gradeOrAgeGroup,
+        CancellationToken cancellationToken = default)
+    {
+        var apiKey = GetApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.StartsWith("YOUR_"))
+        {
+            return null;
+        }
+
+        var evidenceJson = JsonSerializer.Serialize(evidence);
+        var patternRule = evidence.IsSufficientForPatterns
+            ? "You have at least 3 context records; you may note gentle observations while still avoiding any clinical or diagnostic claims."
+            : "There are fewer than 3 context records; DO NOT claim patterns or trends. Explicitly note limited data in dataLimitations.";
+
+        var prompt = $$"""
+        You are MindCare's wellbeing analysis engine. Analyze ONLY the structured factual evidence below for a child (age {{childAge}}, {{gradeOrAgeGroup}}).
+        {{patternRule}}
+        NEVER infer causes, clinical conditions, psychological diagnoses, or risk scores.
+        Respond ONLY with valid JSON matching this exact schema:
+        {
+          "keyObservations": ["1 to 4 concise factual observations grounded in the evidence"],
+          "positiveSignals": ["0 to 4 positive wellbeing signals observed"],
+          "gentleAttentionAreas": ["0 to 3 non-clinical areas to gently watch"],
+          "dataLimitations": ["0 to 4 missing-data or sample-size notes"],
+          "overallTone": "Encouraging | Steady | NeedsGentleSupport | InsufficientData"
+        }
+
+        Evidence Snapshot:
+        {{evidenceJson}}
+        """;
+
+        return await ExecuteStructuredGeminiAsync<SharedWellbeingAnalysisDto>(apiKey, prompt, cancellationToken);
+    }
+
+    public async Task<ChildDailyReportDto?> GenerateChildDailyReportAsync(
+        SharedWellbeingAnalysisDto sharedAnalysis,
+        WellbeingEvidenceSnapshot evidence,
+        string childName,
+        int childAge,
+        CancellationToken cancellationToken = default)
+    {
+        var apiKey = GetApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.StartsWith("YOUR_"))
+        {
+            return null;
+        }
+
+        var sharedJson = JsonSerializer.Serialize(sharedAnalysis);
+        var coverageJson = JsonSerializer.Serialize(evidence.Coverage);
+
+        var prompt = $$"""
+        You are MindCare Buddy writing a warm, encouraging daily wellbeing reflection directly to {{childName}} (age {{childAge}}).
+        Requirements:
+        - Age-appropriate, empathetic, supportive, practical, and strictly non-clinical.
+        - Do NOT mention diagnoses, disorders, clinical labels, or raw backend metrics.
+        - Keep next steps simple and doable today (e.g., short breathing break, talking with a trusted adult, rest).
+        Respond ONLY with valid JSON matching this exact schema:
+        {
+          "greeting": "Warm personal greeting (3-200 chars)",
+          "reflectionSummary": "Supportive reflection on their recent check-ins (10-1000 chars)",
+          "strengthsHighlighted": ["1 to 4 encouraging strengths"],
+          "suggestedNextSteps": ["1 to 4 gentle, age-appropriate practical steps"],
+          "encouragingClosing": "Warm closing message (5-300 chars)"
+        }
+
+        Shared Analysis:
+        {{sharedJson}}
+
+        Daily Coverage:
+        {{coverageJson}}
+        """;
+
+        return await ExecuteStructuredGeminiAsync<ChildDailyReportDto>(apiKey, prompt, cancellationToken);
+    }
+
+    public async Task<ParentDailySummaryDto?> GenerateParentDailySummaryAsync(
+        SharedWellbeingAnalysisDto sharedAnalysis,
+        ParentSafeWellbeingEvidenceDto parentSafeEvidence,
+        string childName,
+        int childAge,
+        CancellationToken cancellationToken = default)
+    {
+        var apiKey = GetApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.StartsWith("YOUR_"))
+        {
+            return null;
+        }
+
+        var sharedJson = JsonSerializer.Serialize(sharedAnalysis);
+        var parentSafeJson = JsonSerializer.Serialize(parentSafeEvidence);
+
+        var prompt = $$"""
+        You are MindCare's parent support specialist writing a parent-safe daily wellbeing summary about {{childName}} (age {{childAge}}).
+        Requirements:
+        - Detailed enough to be useful, observation-oriented, non-judgmental, and focused on practical support.
+        - Strictly non-clinical: NEVER use diagnostic terms, clinical labels, or causal claims.
+        - Privacy boundary: NEVER invent, infer, or quote raw journal entries, chat transcripts, or private support notes.
+        - If IsSufficientForPatterns is false, state clearly that data is still limited and avoid claiming trends.
+        Respond ONLY with valid JSON matching this exact schema:
+        {
+          "summary": "Clear, supportive parent-safe overview (15-1200 chars)",
+          "observedPatterns": ["0 to 5 factual observations (only if >=3 records)"],
+          "areasForSupport": ["0 to 5 gentle areas where parent support could help"],
+          "practicalSupportIdeas": ["1 to 5 concrete, age-appropriate ways the parent can support today"],
+          "dataLimitations": ["0 to 5 missing-data or limited-evidence notes"],
+          "confidenceLevel": "Low | Moderate | High"
+        }
+
+        Shared Analysis:
+        {{sharedJson}}
+
+        Parent-Safe Evidence:
+        {{parentSafeJson}}
+        """;
+
+        return await ExecuteStructuredGeminiAsync<ParentDailySummaryDto>(apiKey, prompt, cancellationToken);
+    }
+
+    private async Task<T?> ExecuteStructuredGeminiAsync<T>(string apiKey, string prompt, CancellationToken cancellationToken) where T : class
+    {
+        try
+        {
+            var jsonResponse = await CallGeminiJsonAsync(apiKey, prompt, cancellationToken);
+            if (string.IsNullOrWhiteSpace(jsonResponse))
+            {
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<T>(jsonResponse, JsonOptions);
+        }
+        catch (OperationCanceledException)
+        {
+            logger.LogWarning("Gemini structured wellbeing request timed out or was canceled.");
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException || ex is JsonException)
+        {
+            logger.LogWarning(ex, "Gemini structured wellbeing request failed due to network or JSON error.");
+            return null;
+        }
+    }
+
     private string? GetApiKey()
     {
         var key = configuration["Gemini:ApiKey"]
@@ -538,7 +686,7 @@ public class GeminiAiService(
             ?? "gemini-flash-lite-latest";
     }
 
-    private async Task<string?> CallGeminiJsonAsync(string apiKey, string prompt)
+    private async Task<string?> CallGeminiJsonAsync(string apiKey, string prompt, CancellationToken cancellationToken = default)
     {
         var model = GetModel();
         var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
@@ -561,16 +709,16 @@ public class GeminiAiService(
         };
 
         var content = new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json");
-        var response = await httpClient.PostAsync(url, content);
+        var response = await httpClient.PostAsync(url, content, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
-            var err = await response.Content.ReadAsStringAsync();
+            var err = await response.Content.ReadAsStringAsync(cancellationToken);
             logger.LogWarning("Gemini API call failed with HTTP {Status}: {Error}", response.StatusCode, err);
             return null;
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
+        var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(responseJson);
 
         if (doc.RootElement.TryGetProperty("candidates", out var candidates) &&

@@ -20,7 +20,8 @@ public class ParentController(
     IParentActivityService parentService,
     IJournalSentimentService sentimentService,
     IWeeklyInsightService weeklyInsightService,
-    ISupportRequestService supportRequestService) : Controller
+    ISupportRequestService supportRequestService,
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : Controller
 {
     private const string CredentialsTempDataKey = "ChildCredentials";
 
@@ -361,6 +362,83 @@ public class ParentController(
 
         await weeklyInsightService.GetOrGenerateWeeklyInsightAsync(parentId, childId, parsedWeekStart, forceRegenerate: true);
         return RedirectToAction(nameof(WeeklyInsights), new { childId, weekStart });
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> DailyWellbeingSummary(int childId, string? date = null)
+    {
+        var parentId = userManager.GetUserId(User)!;
+        var childProfile = await parentService.GetOwnedChildProfileAsync(parentId, childId);
+        if (childProfile is null)
+        {
+            var exists = await db.ChildProfiles.AnyAsync(c => c.Id == childId);
+            return exists ? Forbid() : NotFound();
+        }
+
+        DateOnly? parsedDate = null;
+        if (!string.IsNullOrWhiteSpace(date) && DateOnly.TryParse(date, out var d))
+        {
+            parsedDate = d;
+        }
+
+        var result = dailyAnalysisService is not null
+            ? await dailyAnalysisService.GetParentDailyReportAsync(parentId, childId, parsedDate)
+            : null;
+        var history = dailyAnalysisService is not null
+            ? await dailyAnalysisService.GetParentHistoryAsync(parentId, childId) ?? []
+            : [];
+
+        var positives = new List<string>();
+        if (result?.EvidenceSnapshot is not null)
+        {
+            positives.AddRange(result.EvidenceSnapshot.MoodDistribution.Select(kv => $"Mood: {kv.Key} ({kv.Value})"));
+            positives.AddRange(result.EvidenceSnapshot.ActivityCompletionCounts.Select(kv => $"Relaxation: {kv.Key} ({kv.Value})"));
+        }
+
+        var vm = new ParentDailySummaryViewModel
+        {
+            ChildProfileId = childId,
+            ChildName = childProfile.ChildName,
+            ReportDate = result?.ReportDate ?? parsedDate ?? DateOnly.FromDateTime(DateTime.UtcNow),
+            GenerationStatus = result?.GenerationStatus ?? DailyReportStatuses.Failed,
+            GeneratedAt = result?.GeneratedAt,
+            Summary = result?.ParentSummary,
+            PositiveIndicators = positives.Take(6).ToList(),
+            DataCoverage = result?.DataCoverage ?? [],
+            History = history,
+            StatusMessage = TempData["DailySummaryMessage"] as string
+        };
+
+        return View("~/Views/Parent/DailyWellbeingSummary.cshtml", vm);
+    }
+
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> RegenerateDailyWellbeingSummary(int childId, string? date = null)
+    {
+        var parentId = userManager.GetUserId(User)!;
+        var childProfile = await parentService.GetOwnedChildProfileAsync(parentId, childId);
+        if (childProfile is null)
+        {
+            var exists = await db.ChildProfiles.AnyAsync(c => c.Id == childId);
+            return exists ? Forbid() : NotFound();
+        }
+
+        DateOnly? parsedDate = null;
+        if (!string.IsNullOrWhiteSpace(date) && DateOnly.TryParse(date, out var d))
+        {
+            parsedDate = d;
+        }
+
+        if (dailyAnalysisService is not null)
+        {
+            var res = await dailyAnalysisService.GetParentDailyReportAsync(parentId, childId, parsedDate, forceRegenerate: true);
+            if (res?.CooldownActive == true)
+            {
+                TempData["DailySummaryMessage"] = $"Please wait {res.CooldownRemainingSeconds} seconds before regenerating.";
+            }
+        }
+
+        return RedirectToAction(nameof(DailyWellbeingSummary), new { childId, date });
     }
 
     [HttpPost, ValidateAntiForgeryToken]

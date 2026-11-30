@@ -13,7 +13,8 @@ public interface IJournalService
 
 public class JournalService(
     ApplicationDbContext db,
-    IJournalSentimentService? sentimentService = null) : IJournalService
+    IJournalSentimentService? sentimentService = null,
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : IJournalService
 {
     private static readonly HashSet<string> ValidEmotions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -69,6 +70,11 @@ public class JournalService(
             {
                 // AI analysis failure must never block or fail journal submission.
             }
+        }
+
+        if (dailyAnalysisService is not null)
+        {
+            await dailyAnalysisService.MarkTodayReportStaleAsync(childProfileId);
         }
 
         return (new JournalSubmitResponse
