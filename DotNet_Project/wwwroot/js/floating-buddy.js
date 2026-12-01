@@ -2,12 +2,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const trigger = document.getElementById('floatingBuddyTrigger');
     const panel = document.getElementById('floatingBuddyPanel');
     const closeBtn = document.getElementById('floatingBuddyClose');
+    const endConvBtn = document.getElementById('floatingBuddyEndConvBtn');
     if (!trigger || !panel) return;
 
     const form = document.getElementById('floatingBuddyForm');
     const input = document.getElementById('floatingBuddyInput');
     const messages = document.getElementById('floatingBuddyMessages');
     const typing = document.getElementById('floatingBuddyTyping');
+    const statusBanner = document.getElementById('floatingBuddyStatusBanner');
+    const approvalCard = document.getElementById('floatingBuddyApprovalCard');
+    const approvalTitle = document.getElementById('floatingBuddyApprovalTitle');
+    const approvalDesc = document.getElementById('floatingBuddyApprovalDesc');
+    const confirmBtn = document.getElementById('floatingBuddyConfirmBtn');
+    const cancelBtn = document.getElementById('floatingBuddyCancelBtn');
 
     const chatModeBtn = document.getElementById('floatingModeChatBtn');
     const voiceModeBtn = document.getElementById('floatingModeVoiceBtn');
@@ -71,6 +78,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const getConversationId = async () => {
         let id = sessionStorage.getItem(idKey);
+        if (!id) {
+            try {
+                const activeRes = await fetch('/api/worker/buddy/active-conversation');
+                if (activeRes.ok) {
+                    const activeData = await activeRes.json();
+                    if (activeData.hasActive && activeData.conversationId) {
+                        id = activeData.conversationId;
+                    }
+                }
+            } catch {
+                // fallback below
+            }
+        }
         if (!id) {
             try {
                 const res = await fetch(conversationsEndpoint);
@@ -252,18 +272,24 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
+    const panelOpenKey = `${idKey}-open`;
     const togglePanel = (open) => {
         const shouldOpen = typeof open === 'boolean' ? open : panel.classList.contains('d-none');
         panel.classList.toggle('d-none', !shouldOpen);
         document.body.classList.toggle('floating-buddy-open', shouldOpen);
         trigger.classList.toggle('d-none', shouldOpen);
         trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+        sessionStorage.setItem(panelOpenKey, shouldOpen ? 'true' : 'false');
         if (shouldOpen) {
             switchMode(activeMode);
         } else {
             trigger.focus();
         }
     };
+
+    if (sessionStorage.getItem(panelOpenKey) === 'true') {
+        togglePanel(true);
+    }
 
     trigger.addEventListener('click', () => togglePanel());
     closeBtn?.addEventListener('click', () => togglePanel(false));
@@ -360,6 +386,33 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             });
 
+            const APPROVED_NAV_PATHS = new Set([
+                '/Child/Index', '/Child/Journal', '/Child/Mood', '/Child/Insights', '/Child/Relaxation', '/Assessment/Index',
+                '/Parent/Index', '/Parent/WeeklyInsights', '/Parent/DailyWellbeingSummary', '/Parent/Report',
+                '/Parent/History', '/Parent/Buddy', '/Parent/ChildDetails', '/Parent/DailyActivity'
+            ]);
+
+            const isApprovedNavRoute = (route) => {
+                if (!route || typeof route !== 'string') return false;
+                const trimmed = route.trim();
+                if (trimmed.startsWith('//') || trimmed.includes('\\') || trimmed.includes(':')) return false;
+                const path = trimmed.split('?')[0];
+                return APPROVED_NAV_PATHS.has(path);
+            };
+
+            room.on(RoomEvent.DataReceived, (payloadBytes, _participant, _kind, topic) => {
+                if (topic !== 'navigation') return;
+                try {
+                    const msg = JSON.parse(new TextDecoder().decode(payloadBytes));
+                    if (isApprovedNavRoute(msg?.route)) {
+                        sessionStorage.setItem(panelOpenKey, 'true');
+                        window.location.assign(msg.route);
+                    }
+                } catch {
+                    // ignore malformed navigation payload
+                }
+            });
+
             await room.connect(activeVoiceSession.liveKitUrl, activeVoiceSession.token);
             await room.localParticipant.setMicrophoneEnabled(true);
             isMuted = false;
@@ -389,13 +442,181 @@ document.addEventListener('DOMContentLoaded', () => {
 
     voiceEndBtn?.addEventListener('click', () => endVoiceSession('Completed'));
 
+    endConvBtn?.addEventListener('click', async () => {
+        if (isVoiceActive()) {
+            await endVoiceSession('Completed');
+        }
+        const convId = sessionStorage.getItem(idKey);
+        const token = getCsrfToken();
+        try {
+            const res = await fetch('/api/worker/buddy/end-conversation', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': token, 'X-CSRF-TOKEN': token },
+                body: JSON.stringify({ conversationId: convId, sessionId: activeVoiceSession?.sessionId || null })
+            });
+            sessionStorage.removeItem(idKey);
+            sessionStorage.removeItem(`${idKey}-pending-task`);
+            if (res.ok) {
+                const data = await res.json();
+                if (data.nextConversationId) sessionStorage.setItem(idKey, data.nextConversationId);
+            }
+        } catch {
+            sessionStorage.removeItem(idKey);
+            sessionStorage.removeItem(`${idKey}-pending-task`);
+        }
+        historyLoaded = false;
+        if (messages) {
+            messages.innerHTML = '';
+            appendMessage('Conversation ended. How can I help you next?', 'bot');
+        }
+        if (voiceTranscript) {
+            voiceTranscript.innerHTML = '';
+        }
+        approvalCard?.classList.add('d-none');
+        statusBanner?.classList.add('d-none');
+    });
+
+    // Release local mic/WebRTC on page navigation without terminating the logical conversation or VoiceSession.
     window.addEventListener('beforeunload', () => {
         stopVoiceMedia();
-        notifyVoiceEnd('Interrupted', true);
+        if (room) {
+            try { room.disconnect(); } catch {}
+        }
     });
 
     if (form && input && messages) {
         let isSending = false;
+        const pendingKey = `${idKey}-pending-task`;
+
+        const getPendingTask = () => {
+            try { return JSON.parse(sessionStorage.getItem(pendingKey) || 'null'); } catch { return null; }
+        };
+        const setPendingTask = (task) => {
+            if (!task) sessionStorage.removeItem(pendingKey);
+            else sessionStorage.setItem(pendingKey, JSON.stringify(task));
+        };
+
+        const setStatusBanner = (text) => {
+            if (!statusBanner) return;
+            if (!text) {
+                statusBanner.textContent = '';
+                statusBanner.classList.add('d-none');
+            } else {
+                statusBanner.textContent = text;
+                statusBanner.classList.remove('d-none');
+            }
+        };
+
+        const renderApprovalCard = (pending) => {
+            if (!approvalCard || !approvalTitle || !approvalDesc) return;
+            if (!pending || pending.mode !== 'approval' || !pending.approvalRequest) {
+                approvalCard.classList.add('d-none');
+                return;
+            }
+            approvalTitle.textContent = `Confirm: ${pending.approvalRequest.capabilityId}`;
+            approvalDesc.textContent = pending.approvalRequest.description || 'Please confirm this action.';
+            approvalCard.classList.remove('d-none');
+            if (confirmBtn) confirmBtn.disabled = false;
+            if (cancelBtn) cancelBtn.disabled = false;
+        };
+
+        const handleWorkerResponse = (data, convId) => {
+            if (data.conversationId) sessionStorage.setItem(idKey, data.conversationId);
+            if (Array.isArray(data.progressEvents) && data.progressEvents.length > 0) {
+                const last = data.progressEvents[data.progressEvents.length - 1];
+                setStatusBanner(last.userFacingMessage || '');
+            } else {
+                setStatusBanner('');
+            }
+
+            if (data.requiresInformation) {
+                setPendingTask({ taskId: data.taskId, mode: 'info', missingInformation: data.missingInformation || [], conversationId: convId });
+                renderApprovalCard(null);
+            } else if (data.requiresApproval && data.approvalRequest) {
+                const pending = { taskId: data.taskId, mode: 'approval', approvalRequest: data.approvalRequest, conversationId: convId };
+                setPendingTask(pending);
+                renderApprovalCard(pending);
+            } else {
+                setPendingTask(null);
+                renderApprovalCard(null);
+                setStatusBanner('');
+            }
+
+            const replyText = data.reply || data.clarificationQuestion || data.buddyReply?.message;
+            if (replyText) appendMessage(replyText, 'bot');
+
+            const APPROVED_NAV_PATHS = new Set([
+                '/Child/Index', '/Child/Journal', '/Child/Mood', '/Child/Insights', '/Child/Relaxation', '/Assessment/Index',
+                '/Parent/Index', '/Parent/WeeklyInsights', '/Parent/DailyWellbeingSummary', '/Parent/Report',
+                '/Parent/History', '/Parent/Buddy', '/Parent/ChildDetails', '/Parent/DailyActivity'
+            ]);
+            const isApprovedNavRoute = (route) => {
+                if (!route || typeof route !== 'string') return false;
+                const trimmed = route.trim();
+                if (trimmed.startsWith('//') || trimmed.includes('\\') || trimmed.includes(':')) return false;
+                return APPROVED_NAV_PATHS.has(trimmed.split('?')[0]);
+            };
+            if (isApprovedNavRoute(data.navigationRoute)) {
+                sessionStorage.setItem(panelOpenKey, 'true');
+                window.location.assign(data.navigationRoute);
+            }
+        };
+
+        // Restore pending clarification/approval after browser refresh
+        renderApprovalCard(getPendingTask());
+
+        const submitApprovalDecision = async (approved) => {
+            const pending = getPendingTask();
+            if (!pending || pending.mode !== 'approval' || !pending.approvalRequest) return;
+            if (confirmBtn) confirmBtn.disabled = true;
+            if (cancelBtn) cancelBtn.disabled = true;
+            setStatusBanner(approved ? 'Confirming action...' : 'Cancelling...');
+            const token = getCsrfToken();
+
+            try {
+                const confToken = pending.approvalRequest.confirmationToken;
+                if (confToken) {
+                    const confRes = await fetch('/api/worker/actions/confirm', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': token, 'X-CSRF-TOKEN': token },
+                        body: JSON.stringify({ confirmationToken: confToken, approved })
+                    });
+                    if (!confRes.ok) {
+                        appendMessage('That confirmation expired or could not be verified. Please try again.', 'bot');
+                        setPendingTask(null);
+                        renderApprovalCard(null);
+                        setStatusBanner('');
+                        return;
+                    }
+                }
+
+                const res = await fetch('/api/worker/buddy/resume-approval', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': token, 'X-CSRF-TOKEN': token },
+                    body: JSON.stringify({
+                        taskId: pending.taskId,
+                        conversationId: pending.conversationId,
+                        approved,
+                        confirmationToken: confToken
+                    })
+                });
+                if (res.ok) {
+                    handleWorkerResponse(await res.json(), pending.conversationId);
+                } else {
+                    appendMessage('Could not complete that action right now.', 'bot');
+                    setPendingTask(null);
+                    renderApprovalCard(null);
+                    setStatusBanner('');
+                }
+            } catch {
+                appendMessage('Please check your connection and try again.', 'bot');
+                if (confirmBtn) confirmBtn.disabled = false;
+                if (cancelBtn) cancelBtn.disabled = false;
+            }
+        };
+
+        confirmBtn?.addEventListener('click', () => submitApprovalDecision(true));
+        cancelBtn?.addEventListener('click', () => submitApprovalDecision(false));
 
         const send = async () => {
             const text = input.value.trim();
@@ -410,23 +631,34 @@ document.addEventListener('DOMContentLoaded', () => {
             const token = getCsrfToken();
             try {
                 const convId = await getConversationId();
-                const endpoint = form.dataset.endpoint || '/Chat/SendMessage';
-                const res = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'RequestVerificationToken': token,
-                        'X-CSRF-TOKEN': token
-                    },
-                    body: JSON.stringify({ message: text, conversationId: convId })
-                });
+                const pending = getPendingTask();
+
+                let res;
+                const endpoint = form.dataset.endpoint || '/api/worker/buddy/turn';
+                const pageContext = window.MindCarePageContext ? window.MindCarePageContext.getContext() : null;
+                if (pending && pending.mode === 'info' && pending.missingInformation?.length > 0 && pending.taskId?.startsWith('wf-')) {
+                    const providedParams = {};
+                    providedParams[pending.missingInformation[0]] = text;
+                    res = await fetch('/api/worker/buddy/resume-info', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': token, 'X-CSRF-TOKEN': token },
+                        body: JSON.stringify({ taskId: pending.taskId, conversationId: convId, providedParams })
+                    });
+                } else {
+                    res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'RequestVerificationToken': token, 'X-CSRF-TOKEN': token },
+                        body: JSON.stringify({
+                            message: text,
+                            conversationId: convId,
+                            clientMessageId: crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`,
+                            pageContext
+                        })
+                    });
+                }
 
                 if (res.ok) {
-                    const data = await res.json();
-                    if (data.conversationId) sessionStorage.setItem(idKey, data.conversationId);
-                    if (data.buddyReply?.message) {
-                        appendMessage(data.buddyReply.message, 'bot');
-                    }
+                    handleWorkerResponse(await res.json(), convId);
                 } else {
                     appendMessage("I'm here with you. Please try sending your message again.", 'bot');
                 }

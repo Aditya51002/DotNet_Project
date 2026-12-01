@@ -357,6 +357,27 @@ class MindCareApiClient:
         res = await self._request("GET", f"/api/capabilities/workflows/session/{session_id}")
         return res if isinstance(res, list) else []
 
+    async def get_worker_context(
+        self, session_id: str, conversation_id: str | None = None
+    ) -> dict | None:
+        if not session_id:
+            return None
+        qs = f"?sessionId={session_id}"
+        if conversation_id:
+            qs += f"&conversationId={conversation_id}"
+        res = await self._request("GET", f"/api/worker/buddy/context{qs}")
+        return res if isinstance(res, dict) else None
+
+    async def save_worker_context(
+        self, session_id: str, context_payload: dict
+    ) -> bool:
+        if not session_id or not context_payload:
+            return False
+        res = await self._request(
+            "POST", f"/api/worker/buddy/context?sessionId={session_id}", context_payload
+        )
+        return isinstance(res, dict) and bool(res.get("saved", False))
+
     async def aclose(self) -> None:
         if self._owns_session and self._session is not None:
             await self._session.close()

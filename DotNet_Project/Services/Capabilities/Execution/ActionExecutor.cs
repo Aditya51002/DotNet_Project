@@ -16,6 +16,10 @@ public interface ICapabilityHandler
 
 public interface IActionExecutor
 {
+    bool HasHandler(string capabilityId);
+
+    IReadOnlyList<string> FindUnimplementedEnabledCapabilities();
+
     Task<CapabilityExecutionResult> ExecuteAsync(
         CapabilityExecutionRequest request,
         CapabilityExecutionContext context,
@@ -60,6 +64,15 @@ public class ActionExecutor : IActionExecutor
             }
         }
     }
+
+    public bool HasHandler(string capabilityId) =>
+        !string.IsNullOrWhiteSpace(capabilityId) && _handlers.ContainsKey(capabilityId.Trim());
+
+    public IReadOnlyList<string> FindUnimplementedEnabledCapabilities() =>
+        _registry.GetAll()
+            .Where(c => c.IsEnabled && !_handlers.ContainsKey(c.Id))
+            .Select(c => c.Id)
+            .ToList();
 
     public async Task<CapabilityExecutionResult> ExecuteAsync(
         CapabilityExecutionRequest request,
@@ -135,7 +148,7 @@ public class ActionExecutor : IActionExecutor
             return new CapabilityExecutionResult
             {
                 CapabilityId = capability.Id,
-                CorrelationId = correlationId,
+                CorrelationId = correlationId ?? string.Empty,
                 Status = CapabilityExecutionStatus.NeedsConfirmation,
                 SpokenSummary = $"Please confirm before I {capability.Name.ToLowerInvariant()}.",
                 Data = new Dictionary<string, object?>
@@ -212,7 +225,7 @@ public class ActionExecutor : IActionExecutor
         string errorMessage) => new()
     {
         CapabilityId = capabilityId,
-        CorrelationId = correlationId,
+        CorrelationId = correlationId ?? string.Empty,
         Status = status,
         SpokenSummary = spokenSummary,
         Error = new CapabilityExecutionError

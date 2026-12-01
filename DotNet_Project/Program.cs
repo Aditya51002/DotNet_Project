@@ -128,11 +128,36 @@ builder.Services.AddScoped<ICapabilityAuthorizationService, CapabilityAuthorizat
 builder.Services.AddSingleton<CapabilityObservabilityMetrics>();
 builder.Services.AddScoped<IWorkflowPersistenceService, WorkflowPersistenceService>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.IActionExecutor, DotNet_Project.Services.Capabilities.Execution.ActionExecutor>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.IWorkerActionCoordinator, DotNet_Project.Services.Capabilities.Execution.WorkerActionCoordinator>();
+builder.Services.AddScoped<IWorkerAgentClient, WorkerAgentClient>();
+builder.Services.AddScoped<IMindCareContextService, MindCareContextService>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.BreathingStartHandler>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.GameStartHandler>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.JournalDraftHandler>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.JournalSubmitHandler>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.MoodRecordHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.NavigationOpenPageHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler>(_ =>
+    new DotNet_Project.Services.Capabilities.Handlers.FixedNavigationHandler("navigation.open_journal", "/Child/Journal", "your journal"));
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler>(_ =>
+    new DotNet_Project.Services.Capabilities.Handlers.FixedNavigationHandler("navigation.open_mood", "/Child/Mood", "mood check-in"));
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler>(_ =>
+    new DotNet_Project.Services.Capabilities.Handlers.FixedNavigationHandler("navigation.open_insights", "/Child/Insights", "your wellbeing insights"));
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler>(_ =>
+    new DotNet_Project.Services.Capabilities.Handlers.FixedNavigationHandler("navigation.open_parent_dashboard", "/Parent/Index", "the parent dashboard"));
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.ActivityRecommendHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.JournalGetEntriesHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.MoodGetTodayHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.MoodGetTrendsHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.AssessmentStartHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.AssessmentGetHistoryHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.InsightsGetChildSummaryHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.InsightsGetWeeklyHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.InsightsGetDailySummaryHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.ReportsGetLatestHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.ParentGetLinkedChildrenHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.ParentGetChildSummaryHandler>();
+builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.ProfileGetCurrentHandler>();
 builder.Services.AddScoped<IParentActivityService, ParentActivityService>();
 
 var app = builder.Build();
@@ -188,6 +213,13 @@ try
     }
 
     var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+
+    var actionExecutor = scope.ServiceProvider.GetRequiredService<DotNet_Project.Services.Capabilities.Execution.IActionExecutor>();
+    var unimplemented = actionExecutor.FindUnimplementedEnabledCapabilities();
+    if (unimplemented.Count > 0)
+    {
+        app.Logger.LogWarning("Enabled capabilities without registered handlers: {Capabilities}", string.Join(", ", unimplemented));
+    }
     var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
     await DbSeeder.SeedAsync(db, userManager, roleManager);
 }

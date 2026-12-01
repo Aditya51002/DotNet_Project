@@ -352,9 +352,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     endBtn?.addEventListener('click', () => endSession('Completed'));
 
+    // Release local mic/WebRTC on page navigation without terminating the logical VoiceSession.
     window.addEventListener('beforeunload', () => {
         stopAudioResources();
-        notifyEndSession('Interrupted', true);
+        if (room) {
+            try { room.disconnect(); } catch {}
+        }
     });
 
     setState(STATES.Idle);

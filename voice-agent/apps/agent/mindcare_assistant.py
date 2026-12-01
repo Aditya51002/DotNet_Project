@@ -2,6 +2,7 @@
 
 import logging
 import re
+import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 
 from livekit import rtc
@@ -29,6 +30,13 @@ from apps.agent.orchestrator import StubWorkerOrchestrator, WorkerOrchestratorPr
 from apps.agent.planner import ContextAwarePlanner
 from apps.agent.retrieval import Passages, Retriever, is_small_talk
 from apps.agent.workflows import WorkflowEngine, WorkflowState
+from apps.agent.worker.runtime import WorkerRuntimeService
+from apps.agent.worker.schemas import (
+    AuthenticatedUserContext,
+    ConversationContextModel,
+    LinkedChildContext,
+    MainAgentRequest,
+)
 from packages.core.config import Settings
 
 logger = logging.getLogger("mindcare-voice-agent")
@@ -58,6 +66,8 @@ class MindCareAssistant(Agent):
         orchestrator: WorkerOrchestratorProtocol | None = None,
         on_capability_result: Callable[[CapabilityResult], None] | None = None,
         acoustic_processor: AsyncAcousticProcessor | None = None,
+        worker_runtime: WorkerRuntimeService | None = None,
+        on_navigation: Callable[[str], None] | None = None,
     ) -> None:
         validated_mode = validate_agent_mode(mode, settings)
         super().__init__(instructions=mindcare_prompts.instructions(validated_mode, settings))
@@ -83,6 +93,10 @@ class MindCareAssistant(Agent):
         self._long_term_memories: list[MindCareMemoryItem] = []
         self._pending_confirmation_id: str | None = None
         self._pending_offer: str | None = None
+        self._worker_runtime = worker_runtime
+        self._on_navigation = on_navigation
+        self._linked_children: list[LinkedChildContext] = []
+        self._conversation_context: ConversationContextModel | None = None
         self._acoustic_processor = acoustic_processor
         self._audio_buffer = (
             BoundedAudioBuffer(max_duration_ms=acoustic_processor._cfg.max_buffer_duration_ms)
@@ -144,6 +158,25 @@ class MindCareAssistant(Agent):
             self._session_context = ctx
             self._long_term_memories = ctx.memories[: self._settings.mindcare_memory_limit]
             await self._workflow_engine.recover_session(self._session_id)
+            if hasattr(self._api, "get_worker_context"):
+                try:
+                    wctx = await self._api.get_worker_context(
+                        self._session_id, getattr(ctx, "conversation_id", None) or None
+                    )
+                    if isinstance(wctx, dict):
+                        self._linked_children = [
+                            LinkedChildContext.model_validate(c)
+                            for c in (wctx.get("linked_children") or [])
+                        ]
+                        raw_cc = wctx.get("conversation_context")
+                        if isinstance(raw_cc, dict):
+                            self._conversation_context = ConversationContextModel.model_validate(raw_cc)
+                            if self._conversation_context.active_child_profile_id:
+                                self._child_profile_id = self._conversation_context.active_child_profile_id
+                        elif wctx.get("child_profile_id"):
+                            self._child_profile_id = int(wctx["child_profile_id"])
+                except Exception as exc:
+                    logger.debug("worker context load skipped: %s", type(exc).__name__)
             return
 
         # Fallback: try fetching memories independently if context endpoint returned None
@@ -193,6 +226,57 @@ class MindCareAssistant(Agent):
                 requires_capability=True,
                 conversational_reply=safety.immediate_danger_response(self._mode, lang),
             )
+
+        if self._worker_runtime is not None:
+            role = "Parent" if self._mode == "parent_buddy" else "Child"
+            auth_ids = [c.child_profile_id for c in self._linked_children]
+            if not auth_ids and self._child_profile_id:
+                auth_ids = [self._child_profile_id]
+            auth_ctx = AuthenticatedUserContext(
+                user_id=user_id,
+                user_role=role,
+                child_profile_id=self._child_profile_id,
+                authorized_child_ids=auth_ids,
+                linked_children=list(self._linked_children),
+                conversation_context=self._conversation_context,
+            )
+            conv_id = (
+                (self._conversation_context.conversation_id if self._conversation_context else None)
+                or (getattr(self._session_context, "conversation_id", None) if self._session_context else None)
+            )
+            worker_req = MainAgentRequest(
+                request_id=f"voice-{uuid.uuid4().hex[:10]}",
+                user_context=auth_ctx,
+                conversation_id=conv_id,
+                voice_session_id=self._session_id or None,
+                input_text=user_text,
+                input_source="voice",
+            )
+            worker_res = await self._worker_runtime.handle_turn(worker_req)
+            if worker_res.updated_context is not None:
+                self._conversation_context = worker_res.updated_context
+                if worker_res.updated_context.active_child_profile_id:
+                    self._child_profile_id = worker_res.updated_context.active_child_profile_id
+                if self._api is not None and self._session_id and hasattr(self._api, "save_worker_context"):
+                    try:
+                        await self._api.save_worker_context(
+                            self._session_id,
+                            worker_res.updated_context.model_dump(mode="json"),
+                        )
+                    except Exception:
+                        pass
+            if worker_res.handled_by_worker:
+                if worker_res.navigation_route and self._on_navigation is not None:
+                    self._on_navigation(worker_res.navigation_route)
+                if worker_res.requires_approval:
+                    return MainAIDecision(
+                        requires_capability=True,
+                        conversational_reply="I've prepared that action. Please tap Confirm on your screen to approve it.",
+                    )
+                return MainAIDecision(
+                    requires_capability=True,
+                    conversational_reply=worker_res.final_response,
+                )
 
         active_wf = self._workflow_engine.get_active_for_session(session_id)
         if active_wf is not None:
@@ -383,6 +467,17 @@ class MindCareAssistant(Agent):
         index = prepared.index_by_id(messages[-1].id)
 
         backend_context = self._session_context.formatted_context if self._session_context else ""
+        if self._conversation_context is not None:
+            extra_ctx: list[str] = []
+            if self._conversation_context.active_child_name:
+                extra_ctx.append(f"Active child in conversation: {self._conversation_context.active_child_name}")
+            if self._conversation_context.last_report is not None:
+                rep = self._conversation_context.last_report
+                extra_ctx.append(
+                    f"Last retrieved report ({rep.resource_type} for {rep.child_name}): {rep.summary}"
+                )
+            if extra_ctx:
+                backend_context = (f"{backend_context}\n\n" + "\n".join(extra_ctx)).strip()
         if self._session_context and self._session_context.recent_conversation:
             hist_lines = [
                 f"{m.get('sender', 'user')}: {safety.sanitize_untrusted_passage(str(m.get('message', '')), 160)}"

@@ -34,6 +34,7 @@ from apps.agent.mindcare_assistant import MindCareAssistant, validate_agent_mode
 from apps.agent.mindcare_client import MindCareApiClient, VoiceSessionMetadata
 from apps.agent.mindcare_intelligence import MindCareVoiceIntelligence, VoiceTurn
 from apps.agent.orchestrator import CapabilityRegistry, WorkerOrchestrator, build_child_orchestrator
+from apps.agent.worker.runtime import WorkerRuntimeService
 from apps.agent.retrieval import ApiRetriever
 from packages.core.config import DISPATCH_NAME, MINDCARE_DISPATCH_NAME, ROOT, Settings, get_settings
 from packages.core.leads.store import LeadStore
@@ -259,6 +260,10 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
         store_raw_audio=settings.mindcare_store_raw_audio,
         transcript_retention_days=settings.mindcare_transcript_retention_days,
     )
+    worker_runtime = WorkerRuntimeService(
+        base_url=settings.mindcare_api_base_url,
+        service_token=settings.mindcare_service_token,
+    )
     assistant = MindCareAssistant(
         settings=settings,
         mode=mode,
@@ -277,6 +282,8 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
         ),
         on_capability_result=lambda res: publish("capability_result", res.model_dump(mode="json")),
         acoustic_processor=acoustic_processor,
+        worker_runtime=worker_runtime,
+        on_navigation=lambda route: publish("navigation", {"route": route}),
     )
     last_agent_message = ""
 

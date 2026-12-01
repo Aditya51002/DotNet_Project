@@ -10,12 +10,17 @@ public enum CapabilityCategory
     Assessment,
     ActivityRecommendation,
     SupportAndCommunication,
-    Memory
+    Memory,
+    Navigation,
+    InsightsAndReports,
+    ParentManagement,
+    Profile
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum CapabilityRiskLevel
 {
+    ReadOnly,
     Low,
     Medium,
     High
@@ -42,6 +47,13 @@ public sealed class CapabilityParameterDefinition
     public IReadOnlyCollection<string> AllowedValues { get; init; } = [];
 }
 
+public sealed class CapabilityOutputSchema
+{
+    public string Type { get; init; } = "object";
+    public string? Description { get; init; }
+    public IReadOnlyCollection<string> Fields { get; init; } = [];
+}
+
 public sealed class CapabilityDefinition
 {
     public required string Id { get; init; }
@@ -54,6 +66,10 @@ public sealed class CapabilityDefinition
     public bool RequiresConfirmation { get; init; }
     public bool RequiresChildOwnership { get; init; }
     public bool IsEnabled { get; init; } = true;
+    public string Version { get; init; } = "1.0";
+    public IReadOnlyCollection<string> Tags { get; init; } = [];
+    public IReadOnlyCollection<string> RequiredContext { get; init; } = [];
+    public CapabilityOutputSchema OutputSchema { get; init; } = new();
     public IReadOnlyCollection<CapabilityParameterDefinition> Parameters { get; init; } = [];
 }
 

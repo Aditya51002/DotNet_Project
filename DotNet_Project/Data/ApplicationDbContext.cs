@@ -28,6 +28,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<VoiceSession> VoiceSessions => Set<VoiceSession>();
     public DbSet<VoiceSessionEvent> VoiceSessionEvents => Set<VoiceSessionEvent>();
     public DbSet<WorkflowInstance> WorkflowInstances => Set<WorkflowInstance>();
+    public DbSet<WorkerActionExecution> WorkerActionExecutions => Set<WorkerActionExecution>();
+    public DbSet<WorkerActionConfirmation> WorkerActionConfirmations => Set<WorkerActionConfirmation>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -235,6 +237,32 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             e.Property(x => x.CorrelationId).HasMaxLength(64);
             e.HasIndex(x => x.WorkflowId).IsUnique();
             e.HasIndex(x => new { x.UserId, x.SessionId, x.State });
+        });
+        builder.Entity<WorkerActionExecution>(e =>
+        {
+            e.Property(x => x.ExecutionId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            e.Property(x => x.IdempotencyKey).HasMaxLength(128).IsRequired();
+            e.Property(x => x.TaskId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.StepId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.CapabilityId).HasMaxLength(100).IsRequired();
+            e.Property(x => x.InputHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            e.Property(x => x.ErrorCategory).HasMaxLength(64);
+            e.HasIndex(x => x.ExecutionId).IsUnique();
+            e.HasIndex(x => new { x.UserId, x.IdempotencyKey }).IsUnique();
+        });
+        builder.Entity<WorkerActionConfirmation>(e =>
+        {
+            e.Property(x => x.ConfirmationToken).HasMaxLength(64).IsRequired();
+            e.Property(x => x.UserId).HasMaxLength(450).IsRequired();
+            e.Property(x => x.CapabilityId).HasMaxLength(100).IsRequired();
+            e.Property(x => x.TaskId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.StepId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.InputHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            e.HasIndex(x => x.ConfirmationToken).IsUnique();
+            e.HasIndex(x => new { x.UserId, x.CapabilityId, x.TaskId, x.StepId, x.Status });
         });
     }
 }
