@@ -25,6 +25,8 @@ from livekit.plugins import silero
 
 from apps.agent import mindcare_prompts, prompts, providers
 from apps.agent.assistant import SalesAssistant
+from apps.agent.emotion.acoustic_analyzer import AsyncAcousticProcessor
+from apps.agent.emotion.emotion_engine import EmotionIntelligenceEngine
 from apps.agent.intelligence import CallerTurn, LiveIntelligence
 from apps.agent.latency import stage_latencies
 from apps.agent.memory import ConversationMemory
@@ -224,12 +226,25 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
         retries=settings.mindcare_api_retries,
     )
     analysis_client = providers.build_analysis_client(settings)
+    emotion_engine = (
+        EmotionIntelligenceEngine(
+            analyze=providers.build_emotion_analyzer(settings, analysis_client)
+        )
+        if mode == "child_buddy"
+        else None
+    )
     intelligence = MindCareVoiceIntelligence(
         analyze=providers.build_mindcare_analyzer(settings, analysis_client),
         api_client=api_client,
         session_id=session_id,
         mode=mode,
         on_update=lambda snapshot: publish("mindcare_intelligence", snapshot),
+        emotion_engine=emotion_engine,
+    )
+    acoustic_processor = (
+        AsyncAcousticProcessor(on_observation=intelligence.record_acoustic_observation)
+        if mode == "child_buddy"
+        else None
     )
     memory = ConversationMemory(
         providers.build_mindcare_summarizer(settings, analysis_client),
@@ -261,10 +276,13 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
             else WorkerOrchestrator(registry=CapabilityRegistry())
         ),
         on_capability_result=lambda res: publish("capability_result", res.model_dump(mode="json")),
+        acoustic_processor=acoustic_processor,
     )
     last_agent_message = ""
 
     async def close_mindcare() -> None:
+        if acoustic_processor is not None:
+            await acoustic_processor.close()
         await memory.aclose()
         await intelligence.close(metadata=session_meta)
         await api_client.aclose()
@@ -288,6 +306,7 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
             speaker = "caller" if item.role == "user" else "agent"
             run_in_background(intelligence.record(item.id, speaker, text, assistant.language.value))
             if item.role == "user":
+                assistant.finalize_turn_audio(item.id, word_count=len(text.split()))
                 intelligence.submit(VoiceTurn(item.id, text, last_agent_message))
             else:
                 last_agent_message = text
@@ -306,6 +325,8 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
         await ctx.delete_room()
 
     await ctx.connect()
+    if acoustic_processor is not None:
+        acoustic_processor.start()
     await intelligence.start()
     await session.start(agent=assistant, room=ctx.room)
     limit_task = asyncio.create_task(enforce_call_limit())

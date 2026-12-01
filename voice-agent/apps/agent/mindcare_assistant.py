@@ -2,11 +2,13 @@
 
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 
+from livekit import rtc
 from livekit.agents import Agent, ModelSettings, llm
 
 from apps.agent import mindcare_prompts, safety
+from apps.agent.emotion.acoustic_analyzer import AsyncAcousticProcessor, BoundedAudioBuffer
 from apps.agent.capabilities import (
     CapabilityRequest,
     CapabilityResult,
@@ -55,6 +57,7 @@ class MindCareAssistant(Agent):
         on_text_fallback: Callable[[str], None] | None = None,
         orchestrator: WorkerOrchestratorProtocol | None = None,
         on_capability_result: Callable[[CapabilityResult], None] | None = None,
+        acoustic_processor: AsyncAcousticProcessor | None = None,
     ) -> None:
         validated_mode = validate_agent_mode(mode, settings)
         super().__init__(instructions=mindcare_prompts.instructions(validated_mode, settings))
@@ -80,6 +83,12 @@ class MindCareAssistant(Agent):
         self._long_term_memories: list[MindCareMemoryItem] = []
         self._pending_confirmation_id: str | None = None
         self._pending_offer: str | None = None
+        self._acoustic_processor = acoustic_processor
+        self._audio_buffer = (
+            BoundedAudioBuffer(max_duration_ms=acoustic_processor._cfg.max_buffer_duration_ms)
+            if acoustic_processor is not None
+            else None
+        )
 
     @property
     def mode(self) -> AgentMode:
@@ -92,8 +101,40 @@ class MindCareAssistant(Agent):
     def note_stt_language(self, code: str | None) -> None:
         self._stt_language = code
 
+    def stt_node(
+        self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings
+    ):
+        """Observe incoming audio frames into a bounded buffer without altering STT."""
+        if self._acoustic_processor is None or self._audio_buffer is None:
+            return Agent.default.stt_node(self, audio, model_settings)
+
+        buf = self._audio_buffer
+
+        async def _tap_audio() -> AsyncIterator[rtc.AudioFrame]:
+            async for frame in audio:
+                try:
+                    buf.append(bytes(frame.data), frame.sample_rate, frame.num_channels)
+                except Exception:
+                    pass
+                yield frame
+
+        return Agent.default.stt_node(self, _tap_audio(), model_settings)
+
+    def finalize_turn_audio(self, turn_id: str, word_count: int | None = None) -> None:
+        """Submit the accumulated turn audio for non-blocking acoustic analysis."""
+        if self._acoustic_processor is None or self._audio_buffer is None:
+            return
+        pcm_bytes, sr, ch = self._audio_buffer.take_bytes()
+        if pcm_bytes:
+            self._acoustic_processor.submit(
+                turn_id, pcm_bytes, sr, num_channels=ch, word_count=word_count
+            )
+
     async def load_backend_context(self) -> None:
         """Fetch authorized session context and role-scoped memory from MindCare ASP.NET API."""
+        if self._audio_buffer is not None:
+            # Never carry stale pre-reconnect audio into a resumed session.
+            self._audio_buffer.clear()
         if self._api is None or not self._user_id or not self._session_id:
             return
         ctx = await self._api.get_session_context(
@@ -248,6 +289,8 @@ class MindCareAssistant(Agent):
             return MainAIDecision(requires_capability=False)
 
         result = await self._orchestrator.dispatch(req)
+        if self._intelligence is not None:
+            self._intelligence.note_suggested_activity(req.capability)
         if result.status == CapabilityStatus.NEEDS_CONFIRMATION:
             self._pending_confirmation_id = req.request_id
         if self._on_capability_result is not None:
