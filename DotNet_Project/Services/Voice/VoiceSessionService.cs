@@ -6,6 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DotNet_Project.Services.Voice;
 
+public sealed class VoiceSessionConflictException(string message) : Exception(message);
+
 public interface IVoiceSessionService
 {
     Task<VoiceSessionResponse> CreateSessionAsync(
@@ -82,6 +84,14 @@ public class VoiceSessionService(
                 throw new UnauthorizedAccessException("Selected child profile is not owned by this parent.");
             }
             resolvedChildProfileId = request.ChildProfileId.Value;
+        }
+
+        var hasActiveSession = await db.VoiceSessions
+            .AsNoTracking()
+            .AnyAsync(s => s.UserId == userId && s.Status == VoiceSessionStatuses.Active, cancellationToken);
+        if (hasActiveSession)
+        {
+            throw new VoiceSessionConflictException("An active voice session is already in progress. Please end it before starting a new one.");
         }
 
         var sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();

@@ -50,6 +50,10 @@ public class VoiceController(
         {
             return BadRequest(ApiErrorResponse.WithError(ex.Message));
         }
+        catch (VoiceSessionConflictException ex)
+        {
+            return Conflict(ApiErrorResponse.WithError(ex.Message));
+        }
         catch (LiveKitConfigurationException ex)
         {
             logger.LogWarning("Voice session creation blocked: missing LiveKit keys ({MissingKeys}).", string.Join(", ", ex.MissingKeys));
