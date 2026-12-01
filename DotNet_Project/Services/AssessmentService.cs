@@ -51,7 +51,7 @@ public class AssessmentService(
             return (null, errors);
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = ReportingTimeZone.GetToday();
         var assessment = new Assessment
         {
             ChildProfileId = childProfileId,

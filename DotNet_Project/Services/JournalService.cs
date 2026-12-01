@@ -28,7 +28,7 @@ public class JournalService(
             return (null, null, "Emotion must be one of: Calm, Happy, Tired, Worried.");
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = ReportingTimeZone.GetToday();
 
         var existing = await db.JournalEntries
             .AnyAsync(j => j.ChildProfileId == childProfileId && j.EntryDate == today);

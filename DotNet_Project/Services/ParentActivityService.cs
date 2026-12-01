@@ -38,12 +38,13 @@ public class ParentActivityService(ApplicationDbContext db) : IParentActivitySer
         var child = await GetOwnedChildProfileAsync(parentUserId, childProfileId);
         if (child is null) return null;
 
-        var targetDate = date ?? DateOnly.FromDateTime(DateTime.UtcNow);
-        var startUtc = targetDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        var endUtc = targetDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+        var targetDate = date ?? ReportingTimeZone.GetToday();
+        var period = ReportingPeriod.ForSingleDay(targetDate);
+        var startUtc = period.StartUtcInclusive;
+        var endExclusiveUtc = period.EndUtcExclusive;
 
         var moods = await db.MoodEntries
-            .Where(m => m.ChildProfileId == childProfileId && m.CreatedAt >= startUtc && m.CreatedAt <= endUtc)
+            .Where(m => m.ChildProfileId == childProfileId && m.CreatedAt >= startUtc && m.CreatedAt < endExclusiveUtc)
             .OrderBy(m => m.CreatedAt)
             .Select(m => new MoodResponse
             {

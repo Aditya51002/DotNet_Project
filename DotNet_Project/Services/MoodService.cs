@@ -54,12 +54,13 @@ public class MoodService(
 
     public async Task<MoodTodayResponse> GetTodayEntriesAsync(int childProfileId)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var startUtc = today.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        var endUtc = today.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+        var today = ReportingTimeZone.GetToday();
+        var period = ReportingPeriod.ForSingleDay(today);
+        var startUtc = period.StartUtcInclusive;
+        var endExclusiveUtc = period.EndUtcExclusive;
 
         var entries = await db.MoodEntries
-            .Where(m => m.ChildProfileId == childProfileId && m.CreatedAt >= startUtc && m.CreatedAt <= endUtc)
+            .Where(m => m.ChildProfileId == childProfileId && m.CreatedAt >= startUtc && m.CreatedAt < endExclusiveUtc)
             .OrderBy(m => m.CreatedAt)
             .Select(m => new MoodResponse
             {

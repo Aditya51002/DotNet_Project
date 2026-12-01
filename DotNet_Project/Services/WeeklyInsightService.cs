@@ -18,115 +18,54 @@ public interface IWeeklyInsightService
 public class WeeklyInsightService(
     ApplicationDbContext db,
     IGeminiAiService geminiAiService,
-    ILogger<WeeklyInsightService> logger) : IWeeklyInsightService
+    ILogger<WeeklyInsightService> logger,
+    IWellbeingReportDataService? reportDataService = null,
+    IAIReportValidationService? aiValidationService = null) : IWeeklyInsightService
 {
-    public const int MinimumRecordsForPatterns = 3;
+    public const int MinimumRecordsForPatterns = WellbeingReportDataService.MinimumRecordsForPatterns;
 
-    public static TimeZoneInfo GetKolkataTimeZone()
-    {
-        try
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
-        }
-        catch (TimeZoneNotFoundException)
-        {
-            try
-            {
-                return TimeZoneInfo.FindSystemTimeZoneById("India Standard Time");
-            }
-            catch (TimeZoneNotFoundException)
-            {
-                return TimeZoneInfo.CreateCustomTimeZone("Asia/Kolkata", TimeSpan.FromHours(5.5), "IST", "IST");
-            }
-        }
-    }
+    public static TimeZoneInfo GetKolkataTimeZone() => ReportingTimeZone.KolkataTimeZone;
 
     public DateOnly GetWeekStartInKolkata(DateTime utcNow)
     {
-        var istZone = GetKolkataTimeZone();
-        var istTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc), istZone);
-        var localDate = DateOnly.FromDateTime(istTime);
-        var offset = ((int)localDate.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
-        return localDate.AddDays(-offset);
+        var localDate = ReportingTimeZone.GetToday(utcNow);
+        return ReportingPeriod.ForCalendarWeek(localDate).StartDate;
     }
 
     public async Task<WeeklyAggregationResult> AggregateWeekAsync(int childProfileId, DateOnly weekStartDate, DateTime? utcNowOverride = null)
     {
-        var istZone = GetKolkataTimeZone();
-        var mondayOffset = ((int)weekStartDate.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
-        var monday = weekStartDate.AddDays(-mondayOffset);
-        var sunday = monday.AddDays(6);
+        var period = ReportingPeriod.ForCalendarWeek(weekStartDate);
+        var todayIst = ReportingTimeZone.GetToday(utcNowOverride);
+        var isPartialWeek = todayIst <= period.EndDate;
 
-        var startUtc = TimeZoneInfo.ConvertTimeToUtc(monday.ToDateTime(TimeOnly.MinValue), istZone);
-        var endExclusiveUtc = TimeZoneInfo.ConvertTimeToUtc(sunday.AddDays(1).ToDateTime(TimeOnly.MinValue), istZone);
+        var dataService = reportDataService ?? new WellbeingReportDataService(db);
+        var reportData = await dataService.GetReportDataAsync(childProfileId, period);
 
-        var nowIst = TimeZoneInfo.ConvertTimeFromUtc(
-            DateTime.SpecifyKind(utcNowOverride ?? DateTime.UtcNow, DateTimeKind.Utc),
-            istZone);
-        var todayIst = DateOnly.FromDateTime(nowIst);
-        var isPartialWeek = todayIst <= sunday;
-
-        var moods = await db.MoodEntries
-            .Where(m => m.ChildProfileId == childProfileId && m.CreatedAt >= startUtc && m.CreatedAt < endExclusiveUtc)
-            .Select(m => m.Mood)
-            .ToListAsync();
-
-        var moodCounts = moods
-            .GroupBy(m => m)
-            .ToDictionary(g => g.Key, g => g.Count());
-
-        var journals = await db.JournalEntries
-            .Include(j => j.SentimentAnalysis)
-            .Where(j => j.ChildProfileId == childProfileId && j.EntryDate >= monday && j.EntryDate <= sunday)
-            .OrderBy(j => j.EntryDate)
-            .ToListAsync();
-
-        var sentimentCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var emotionCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var j in journals)
+        if (reportData is null)
         {
-            if (j.SentimentAnalysis is null) continue;
-            var s = j.SentimentAnalysis.Sentiment;
-            sentimentCounts[s] = sentimentCounts.GetValueOrDefault(s) + 1;
-
-            try
+            return new WeeklyAggregationResult
             {
-                var emos = JsonSerializer.Deserialize<List<string>>(j.SentimentAnalysis.EmotionIndicators) ?? new();
-                foreach (var emo in emos)
-                {
-                    emotionCounts[emo] = emotionCounts.GetValueOrDefault(emo) + 1;
-                }
-            }
-            catch (JsonException)
-            {
-                // Ignore malformed emotion arrays
-            }
+                ChildProfileId = childProfileId,
+                WeekStartDate = period.StartDate,
+                WeekEndDate = period.EndDate,
+                IsPartialWeek = isPartialWeek
+            };
         }
-
-        var relaxations = await db.ExerciseSessions
-            .Where(e => e.ChildProfileId == childProfileId && e.WasCompleted && e.CompletedAt >= startUtc && e.CompletedAt < endExclusiveUtc)
-            .Select(e => e.ExerciseType)
-            .ToListAsync();
-
-        var relaxationCounts = relaxations
-            .GroupBy(r => r)
-            .ToDictionary(g => g.Key, g => g.Count());
 
         return new WeeklyAggregationResult
         {
             ChildProfileId = childProfileId,
-            WeekStartDate = monday,
-            WeekEndDate = sunday,
+            WeekStartDate = period.StartDate,
+            WeekEndDate = period.EndDate,
             IsPartialWeek = isPartialWeek,
-            TotalMoodCheckIns = moods.Count,
-            MoodCounts = moodCounts,
-            TotalJournalEntries = journals.Count,
-            JournalDates = journals.Select(j => j.EntryDate).Distinct().ToList(),
-            JournalSentimentCounts = sentimentCounts,
-            EmotionIndicatorCounts = emotionCounts,
-            TotalRelaxationSessions = relaxations.Count,
-            RelaxationCounts = relaxationCounts
+            TotalMoodCheckIns = reportData.Mood.TotalCheckIns,
+            MoodCounts = new Dictionary<string, int>(reportData.Mood.CategoryCounts),
+            TotalJournalEntries = reportData.Journal.TotalEntries,
+            JournalDates = new List<DateOnly>(reportData.Journal.EntryDates),
+            JournalSentimentCounts = new Dictionary<string, int>(reportData.Journal.AiSentimentCounts, StringComparer.OrdinalIgnoreCase),
+            EmotionIndicatorCounts = new Dictionary<string, int>(reportData.Journal.EmotionIndicatorCounts, StringComparer.OrdinalIgnoreCase),
+            TotalRelaxationSessions = reportData.Activity.TotalCompletedSessions,
+            RelaxationCounts = new Dictionary<string, int>(reportData.Activity.CategoryCounts)
         };
     }
 
@@ -145,28 +84,58 @@ public class WeeklyInsightService(
         var targetWeekStart = weekStartDate ?? GetWeekStartInKolkata(utcNowOverride ?? DateTime.UtcNow);
         var aggregation = await AggregateWeekAsync(child.Id, targetWeekStart, utcNowOverride);
         var previousWeeks = await GetPreviousWeeksAsync(parentUserId, child.Id);
-
-        // Enforce minimum data sufficiency rules in application logic before Gemini
-        if (aggregation.TotalEmotionalRecords == 0)
-        {
-            return BuildEmptyViewModel(child, aggregation, previousWeeks);
-        }
-
-        if (aggregation.TotalEmotionalRecords < MinimumRecordsForPatterns)
-        {
-            return await UpsertInsufficientDataInsightAsync(child, aggregation, previousWeeks);
-        }
+        var dataService = reportDataService ?? new WellbeingReportDataService(db);
+        var validationSvc = aiValidationService ?? new AIReportValidationService();
+        var reportData = await dataService.GetReportDataAsync(child.Id, ReportingPeriod.ForCalendarWeek(aggregation.WeekStartDate));
+        var deterministicFindings = reportData is not null
+            ? validationSvc.BuildDeterministicFindings(reportData)
+            : new List<ReportFinding>();
 
         var existing = await db.WeeklyInsights
             .FirstOrDefaultAsync(w => w.ChildProfileId == child.Id && w.WeekStartDate == aggregation.WeekStartDate);
 
         if (existing is not null && !forceRegenerate)
         {
-            return MapEntityToViewModel(existing, child, aggregation, previousWeeks, usedAi: true);
+            var cachedVm = MapEntityToViewModel(existing, child, aggregation, previousWeeks, usedAi: true);
+            cachedVm.Findings = deterministicFindings;
+            return cachedVm;
         }
 
+        // Enforce minimum data sufficiency rules in application logic before Gemini
+        if (aggregation.TotalEmotionalRecords == 0)
+        {
+            var emptyVm = BuildEmptyViewModel(child, aggregation, previousWeeks);
+            emptyVm.Findings = deterministicFindings;
+            return emptyVm;
+        }
+
+        if (aggregation.TotalEmotionalRecords < MinimumRecordsForPatterns)
+        {
+            var insuffVm = await UpsertInsufficientDataInsightAsync(child, aggregation, previousWeeks);
+            insuffVm.Findings = deterministicFindings;
+            return insuffVm;
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var aiResult = await geminiAiService.GenerateWeeklyInsightAsync(aggregation);
+
+        // R5: Never overwrite an existing persisted WeeklyInsight when forced regeneration fails
+        if (existing is not null && forceRegenerate && aiResult is null)
+        {
+            logger.LogWarning("RegenerationPreservedExisting ReportType=Weekly ChildProfileId={ChildProfileId} WeekStart={WeekStart} ElapsedMs={ElapsedMs}",
+                child.Id, aggregation.WeekStartDate, sw.ElapsedMilliseconds);
+            var preservedVm = MapEntityToViewModel(existing, child, aggregation, previousWeeks, usedAi: true);
+            preservedVm.Findings = deterministicFindings;
+            return preservedVm;
+        }
+
         var finalResult = aiResult ?? BuildDeterministicSummary(aggregation);
+        var validatedFindings = deterministicFindings;
+        if (aiResult is not null && reportData is not null && aiResult.Findings.Count > 0 &&
+            validationSvc.ValidateFindings(aiResult.Findings, reportData, out var aiFindings).IsValid)
+        {
+            validatedFindings = aiFindings;
+        }
         AppendSystemLimitations(finalResult.DataLimitations, aggregation);
 
         if (existing is null)
@@ -197,7 +166,11 @@ public class WeeklyInsightService(
         }
 
         previousWeeks = await GetPreviousWeeksAsync(parentUserId, child.Id);
-        return MapEntityToViewModel(existing, child, aggregation, previousWeeks, usedAi: aiResult is not null);
+        logger.LogInformation("ReportPersisted ReportType=Weekly ChildProfileId={ChildProfileId} WeekStart={WeekStart} UsedAi={UsedAi} ElapsedMs={ElapsedMs}",
+            child.Id, aggregation.WeekStartDate, aiResult is not null, sw.ElapsedMilliseconds);
+        var vm = MapEntityToViewModel(existing, child, aggregation, previousWeeks, usedAi: aiResult is not null);
+        vm.Findings = validatedFindings;
+        return vm;
     }
 
     public async Task<List<WeeklyInsightSummaryItem>> GetPreviousWeeksAsync(string parentUserId, int childProfileId)

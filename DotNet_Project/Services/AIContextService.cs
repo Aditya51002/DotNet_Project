@@ -184,13 +184,7 @@ public class AIContextService(
         return parts.Length > 0 ? parts[0] : "Friend";
     }
 
-    private static int CalculateAge(DateOnly dob)
-    {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var age = today.Year - dob.Year;
-        if (dob > today.AddYears(-age)) age--;
-        return Math.Max(0, age);
-    }
+    private static int CalculateAge(DateOnly dob) => ChildProfilePolicy.CalculateAge(dob);
 
     private static T? DeserializeSafe<T>(string json) where T : class
     {

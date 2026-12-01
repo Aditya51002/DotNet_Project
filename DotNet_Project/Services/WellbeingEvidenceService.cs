@@ -19,183 +19,78 @@ public interface IWellbeingEvidenceService
         CancellationToken cancellationToken = default);
 }
 
-public class WellbeingEvidenceService(ApplicationDbContext db) : IWellbeingEvidenceService
+public class WellbeingEvidenceService(
+    ApplicationDbContext db,
+    IWellbeingReportDataService? reportDataService = null) : IWellbeingEvidenceService
 {
-    public const int MinimumRecordsForPatterns = 3;
+    public const int MinimumRecordsForPatterns = WellbeingReportDataService.MinimumRecordsForPatterns;
 
     public async Task<WellbeingEvidenceSnapshot?> BuildEvidenceSnapshotAsync(
         int childProfileId,
         DateTime? utcNowOverride = null,
         CancellationToken cancellationToken = default)
     {
-        var childExists = await db.ChildProfiles
-            .AnyAsync(c => c.Id == childProfileId, cancellationToken);
-        if (!childExists) return null;
+        var todayIst = ReportingTimeZone.GetToday(utcNowOverride);
+        var contextPeriod = ReportingPeriod.ForRollingSevenDays(todayIst);
+        var dailyPeriod = ReportingPeriod.ForSingleDay(todayIst);
 
-        var istZone = WeeklyInsightService.GetKolkataTimeZone();
-        var utcNow = DateTime.SpecifyKind(utcNowOverride ?? DateTime.UtcNow, DateTimeKind.Utc);
-        var istNow = TimeZoneInfo.ConvertTimeFromUtc(utcNow, istZone);
-        var todayIst = DateOnly.FromDateTime(istNow);
-        var contextStart = todayIst.AddDays(-6);
+        var dataService = reportDataService ?? new WellbeingReportDataService(db);
+        var contextData = await dataService.GetReportDataAsync(childProfileId, contextPeriod, cancellationToken);
+        if (contextData is null) return null;
 
-        var dailyStartUtc = TimeZoneInfo.ConvertTimeToUtc(todayIst.ToDateTime(TimeOnly.MinValue), istZone);
-        var contextStartUtc = TimeZoneInfo.ConvertTimeToUtc(contextStart.ToDateTime(TimeOnly.MinValue), istZone);
-        var endExclusiveUtc = TimeZoneInfo.ConvertTimeToUtc(todayIst.AddDays(1).ToDateTime(TimeOnly.MinValue), istZone);
+        var dailyData = await dataService.GetReportDataAsync(childProfileId, dailyPeriod, cancellationToken);
+        var dailyMoodCount = dailyData?.DataCoverage.MoodCheckIns ?? 0;
+        var dailyJournalCount = dailyData?.DataCoverage.JournalEntries ?? 0;
+        var dailyAssessmentCount = dailyData?.DataCoverage.Assessments ?? 0;
+        var dailyExerciseCount = dailyData?.DataCoverage.RelaxationSessions ?? 0;
 
-        // 1. MoodEntries (strictly child-scoped)
-        var moods = await db.MoodEntries
-            .Where(m => m.ChildProfileId == childProfileId && m.CreatedAt >= contextStartUtc && m.CreatedAt < endExclusiveUtc)
-            .Select(m => new { m.Mood, m.CreatedAt })
-            .ToListAsync(cancellationToken);
-
-        var dailyMoodCount = moods.Count(m => m.CreatedAt >= dailyStartUtc && m.CreatedAt < endExclusiveUtc);
-        var moodDist = moods.GroupBy(m => m.Mood).ToDictionary(g => g.Key, g => g.Count());
-        var latestMoodUtc = moods.Count > 0 ? moods.Max(m => m.CreatedAt) : (DateTime?)null;
-
-        // 2. JournalEntries + JournalSentimentAnalyses (projected without raw journal text)
-        var journals = await db.JournalEntries
-            .Where(j => j.ChildProfileId == childProfileId && j.EntryDate >= contextStart && j.EntryDate <= todayIst)
-            .Select(j => new
-            {
-                j.EntryDate,
-                j.CreatedAt,
-                Sentiment = j.SentimentAnalysis != null ? j.SentimentAnalysis.Sentiment : null,
-                EmotionIndicators = j.SentimentAnalysis != null ? j.SentimentAnalysis.EmotionIndicators : null
-            })
-            .ToListAsync(cancellationToken);
-
-        var dailyJournalCount = journals.Count(j => j.EntryDate == todayIst);
-        var latestJournalUtc = journals.Count > 0 ? journals.Max(j => j.CreatedAt) : (DateTime?)null;
-
-        var sentimentDist = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var emotionCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var j in journals)
-        {
-            if (!string.IsNullOrWhiteSpace(j.Sentiment))
-            {
-                sentimentDist[j.Sentiment] = sentimentDist.GetValueOrDefault(j.Sentiment) + 1;
-            }
-            if (!string.IsNullOrWhiteSpace(j.EmotionIndicators))
-            {
-                try
-                {
-                    var emos = JsonSerializer.Deserialize<List<string>>(j.EmotionIndicators);
-                    if (emos is not null)
-                    {
-                        foreach (var emo in emos)
-                        {
-                            if (!string.IsNullOrWhiteSpace(emo))
-                            {
-                                emotionCounts[emo] = emotionCounts.GetValueOrDefault(emo) + 1;
-                            }
-                        }
-                    }
-                }
-                catch (JsonException)
-                {
-                    // Ignore malformed stored JSON
-                }
-            }
-        }
-
-        // 3. Submitted Assessments + existing AIReport domain summaries (no raw answers)
-        var assessments = await db.Assessments
-            .Where(a => a.ChildProfileId == childProfileId &&
-                        a.Status == "Submitted" &&
-                        a.AssessmentDate >= contextStart &&
-                        a.AssessmentDate <= todayIst)
-            .OrderByDescending(a => a.AssessmentDate)
-            .ThenByDescending(a => a.CreatedAt)
-            .Select(a => new
-            {
-                a.AssessmentDate,
-                a.CreatedAt,
-                OverallPattern = a.AIReport != null ? a.AIReport.OverallPattern : null,
-                CategoryScoresJson = a.AIReport != null ? a.AIReport.CategoryScoresJson : null
-            })
-            .ToListAsync(cancellationToken);
-
-        var dailyAssessmentCount = assessments.Count(a => a.AssessmentDate == todayIst);
-        var latestAssessmentUtc = assessments.Count > 0 ? assessments.Max(a => a.CreatedAt) : (DateTime?)null;
-        var latestReport = assessments.FirstOrDefault(a => a.OverallPattern != null || a.CategoryScoresJson != null);
-        CategoryScoresDto? domainSummary = null;
-        if (latestReport?.CategoryScoresJson is not null)
-        {
-            try
-            {
-                domainSummary = JsonSerializer.Deserialize<CategoryScoresDto>(latestReport.CategoryScoresJson);
-            }
-            catch (JsonException)
-            {
-                domainSummary = null;
-            }
-        }
-
-        // 4. Completed ExerciseSessions
-        var exercises = await db.ExerciseSessions
-            .Where(e => e.ChildProfileId == childProfileId &&
-                        e.WasCompleted &&
-                        e.CompletedAt >= contextStartUtc &&
-                        e.CompletedAt < endExclusiveUtc)
-            .Select(e => new { e.ExerciseType, e.CompletedAt })
-            .ToListAsync(cancellationToken);
-
-        var dailyExerciseCount = exercises.Count(e => e.CompletedAt >= dailyStartUtc && e.CompletedAt < endExclusiveUtc);
-        var activityCounts = exercises.GroupBy(e => e.ExerciseType).ToDictionary(g => g.Key, g => g.Count());
-        var latestExerciseUtc = exercises.Count > 0 ? exercises.Max(e => e.CompletedAt) : (DateTime?)null;
-
+        var cov = contextData.DataCoverage;
         var coverage = new List<DailyDataCoverage>
         {
-            new() { SourceName = "MoodEntries", DailyCount = dailyMoodCount, ContextWindowCount = moods.Count, WindowStartDate = contextStart, WindowEndDate = todayIst, LatestRecordUtc = latestMoodUtc, HasMissingData = moods.Count == 0 },
-            new() { SourceName = "JournalEntries", DailyCount = dailyJournalCount, ContextWindowCount = journals.Count, WindowStartDate = contextStart, WindowEndDate = todayIst, LatestRecordUtc = latestJournalUtc, HasMissingData = journals.Count == 0 },
-            new() { SourceName = "Assessments", DailyCount = dailyAssessmentCount, ContextWindowCount = assessments.Count, WindowStartDate = contextStart, WindowEndDate = todayIst, LatestRecordUtc = latestAssessmentUtc, HasMissingData = assessments.Count == 0 },
-            new() { SourceName = "ExerciseSessions", DailyCount = dailyExerciseCount, ContextWindowCount = exercises.Count, WindowStartDate = contextStart, WindowEndDate = todayIst, LatestRecordUtc = latestExerciseUtc, HasMissingData = exercises.Count == 0 }
+            new() { SourceName = "MoodEntries", DailyCount = dailyMoodCount, ContextWindowCount = cov.MoodCheckIns, WindowStartDate = contextPeriod.StartDate, WindowEndDate = todayIst, LatestRecordUtc = cov.LatestMoodUtc, HasMissingData = cov.MoodCheckIns == 0 },
+            new() { SourceName = "JournalEntries", DailyCount = dailyJournalCount, ContextWindowCount = cov.JournalEntries, WindowStartDate = contextPeriod.StartDate, WindowEndDate = todayIst, LatestRecordUtc = cov.LatestJournalUtc, HasMissingData = cov.JournalEntries == 0 },
+            new() { SourceName = "Assessments", DailyCount = dailyAssessmentCount, ContextWindowCount = cov.Assessments, WindowStartDate = contextPeriod.StartDate, WindowEndDate = todayIst, LatestRecordUtc = cov.LatestAssessmentUtc, HasMissingData = cov.Assessments == 0 },
+            new() { SourceName = "ExerciseSessions", DailyCount = dailyExerciseCount, ContextWindowCount = cov.RelaxationSessions, WindowStartDate = contextPeriod.StartDate, WindowEndDate = todayIst, LatestRecordUtc = cov.LatestRelaxationUtc, HasMissingData = cov.RelaxationSessions == 0 }
         };
 
-        var missingSources = coverage.Where(c => c.HasMissingData).Select(c => c.SourceName).ToList();
-        var totalDaily = dailyMoodCount + dailyJournalCount + dailyAssessmentCount + dailyExerciseCount;
-        var totalContext = moods.Count + journals.Count + assessments.Count + exercises.Count;
-        var emotionalRecordCount = moods.Count + journals.Count + assessments.Count;
-        var isSufficient = emotionalRecordCount >= MinimumRecordsForPatterns;
-
         var observations = new List<WellbeingObservation>();
-        if (moods.Count > 0)
+        if (cov.MoodCheckIns > 0)
         {
             observations.Add(new WellbeingObservation
             {
                 Source = "Mood",
-                Fact = $"{moods.Count} mood check-in(s) recorded across the 7-day window ({dailyMoodCount} today).",
-                RecordCount = moods.Count,
-                IsPatternEligible = moods.Count >= MinimumRecordsForPatterns
+                Fact = $"{cov.MoodCheckIns} mood check-in(s) recorded across the 7-day window ({dailyMoodCount} today).",
+                RecordCount = cov.MoodCheckIns,
+                IsPatternEligible = cov.MoodCheckIns >= MinimumRecordsForPatterns
             });
         }
-        if (journals.Count > 0)
+        if (cov.JournalEntries > 0)
         {
             observations.Add(new WellbeingObservation
             {
                 Source = "Journal",
-                Fact = $"{journals.Count} journal entry(ies) recorded across the 7-day window ({dailyJournalCount} today).",
-                RecordCount = journals.Count,
-                IsPatternEligible = journals.Count >= MinimumRecordsForPatterns
+                Fact = $"{cov.JournalEntries} journal entry(ies) recorded across the 7-day window ({dailyJournalCount} today).",
+                RecordCount = cov.JournalEntries,
+                IsPatternEligible = cov.JournalEntries >= MinimumRecordsForPatterns
             });
         }
-        if (assessments.Count > 0)
+        if (cov.Assessments > 0)
         {
             observations.Add(new WellbeingObservation
             {
                 Source = "Assessment",
-                Fact = $"{assessments.Count} submitted assessment(s) in the 7-day window.",
-                RecordCount = assessments.Count,
-                IsPatternEligible = assessments.Count >= MinimumRecordsForPatterns
+                Fact = $"{cov.Assessments} submitted assessment(s) in the 7-day window.",
+                RecordCount = cov.Assessments,
+                IsPatternEligible = cov.Assessments >= MinimumRecordsForPatterns
             });
         }
-        if (exercises.Count > 0)
+        if (cov.RelaxationSessions > 0)
         {
             observations.Add(new WellbeingObservation
             {
                 Source = "Relaxation",
-                Fact = $"{exercises.Count} optional relaxation activity(ies) completed in the 7-day window.",
-                RecordCount = exercises.Count,
+                Fact = $"{cov.RelaxationSessions} optional relaxation activity(ies) completed in the 7-day window.",
+                RecordCount = cov.RelaxationSessions,
                 IsPatternEligible = false
             });
         }
@@ -204,20 +99,21 @@ public class WellbeingEvidenceService(ApplicationDbContext db) : IWellbeingEvide
         {
             ChildProfileId = childProfileId,
             ReportingDate = todayIst,
-            ContextStartDate = contextStart,
+            ContextStartDate = contextPeriod.StartDate,
             ContextEndDate = todayIst,
-            TotalDailyRecords = totalDaily,
-            TotalContextRecords = totalContext,
-            IsSufficientForPatterns = isSufficient,
+            TotalDailyRecords = dailyMoodCount + dailyJournalCount + dailyAssessmentCount + dailyExerciseCount,
+            TotalContextRecords = cov.TotalRecords,
+            IsSufficientForPatterns = cov.IsSufficientForPatterns,
             Coverage = coverage,
-            MoodDistribution = moodDist,
-            JournalSentimentDistribution = sentimentDist,
-            EmotionIndicatorCounts = emotionCounts,
-            LatestAssessmentDomainSummary = domainSummary,
-            LatestAssessmentPattern = latestReport?.OverallPattern,
-            ActivityCompletionCounts = activityCounts,
+            MoodDistribution = new Dictionary<string, int>(contextData.Mood.CategoryCounts),
+            JournalSentimentDistribution = new Dictionary<string, int>(contextData.Journal.AiSentimentCounts, StringComparer.OrdinalIgnoreCase),
+            EmotionIndicatorCounts = new Dictionary<string, int>(contextData.Journal.EmotionIndicatorCounts, StringComparer.OrdinalIgnoreCase),
+            LatestAssessmentDomainSummary = null, // Unsupported numeric domain scores removed in R1
+            LatestAssessmentPattern = contextData.Assessment.LatestOverallPattern,
+            ActivityCompletionCounts = new Dictionary<string, int>(contextData.Activity.CategoryCounts),
             Observations = observations,
-            MissingSources = missingSources
+            EvidenceRecords = new List<EvidenceRecordItem>(contextData.EvidenceRecords),
+            MissingSources = new List<string>(cov.MissingSources)
         };
     }
 
@@ -271,6 +167,13 @@ public class WellbeingEvidenceService(ApplicationDbContext db) : IWellbeingEvide
                 Fact = o.Fact,
                 RecordCount = o.RecordCount,
                 IsPatternEligible = o.IsPatternEligible
+            }).ToList(),
+            EvidenceRecords = snapshot.EvidenceRecords.Select(r => new EvidenceRecordItem
+            {
+                SourceType = r.SourceType,
+                SourceId = r.SourceId,
+                Date = r.Date,
+                Value = r.Value
             }).ToList(),
             MissingSources = new List<string>(snapshot.MissingSources)
         };

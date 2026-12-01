@@ -47,8 +47,7 @@ public class AIReportService(ApplicationDbContext db, IGeminiAiService geminiSer
             categoryScores = new();
         }
 
-        var age = DateTime.UtcNow.Year - child.DateOfBirth.Year;
-        if (child.DateOfBirth > DateOnly.FromDateTime(DateTime.UtcNow.AddYears(-age))) age--;
+        var age = ChildProfilePolicy.CalculateAge(child.DateOfBirth);
 
         return new AIReportResponse
         {
@@ -56,7 +55,7 @@ public class AIReportService(ApplicationDbContext db, IGeminiAiService geminiSer
             AssessmentId = report.AssessmentId,
             AssessmentDate = assessment.AssessmentDate.ToString("yyyy-MM-dd"),
             ChildName = child.ChildName,
-            ChildAge = Math.Max(1, age),
+            ChildAge = age,
             GradeOrAgeGroup = child.GradeOrAgeGroup,
             Summary = report.Summary,
             Strengths = report.Strengths,

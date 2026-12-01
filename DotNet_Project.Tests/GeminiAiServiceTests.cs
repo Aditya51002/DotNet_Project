@@ -77,7 +77,7 @@ public class GeminiAiServiceTests
         Assert.False(string.IsNullOrWhiteSpace(report.Summary));
         Assert.False(string.IsNullOrWhiteSpace(report.Strengths));
         Assert.False(string.IsNullOrWhiteSpace(report.Suggestions));
-        Assert.NotNull(report.CategoryScoresJson);
+        Assert.Null(report.CategoryScoresJson);
         Assert.Equal("Positive", report.OverallPattern);
     }
 }

@@ -36,6 +36,7 @@ public class WellbeingEvidenceSnapshot
     public string? LatestAssessmentPattern { get; set; }
     public Dictionary<string, int> ActivityCompletionCounts { get; set; } = new();
     public List<WellbeingObservation> Observations { get; set; } = new();
+    public List<EvidenceRecordItem> EvidenceRecords { get; set; } = new();
     public List<string> MissingSources { get; set; } = new();
 }
 
@@ -54,5 +55,6 @@ public class ParentSafeWellbeingEvidenceDto
     public string? LatestAssessmentPattern { get; set; }
     public Dictionary<string, int> ActivityCompletionCounts { get; set; } = new();
     public List<WellbeingObservation> Observations { get; set; } = new();
+    public List<EvidenceRecordItem> EvidenceRecords { get; set; } = new();
     public List<string> MissingSources { get; set; } = new();
 }

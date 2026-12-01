@@ -1,5 +1,7 @@
 @model DotNet_Project.DTOs.AIReportResponse
+@using DotNet_Project.DTOs
 @using DotNet_Project.Models
+@using DotNet_Project.Services
 @{
     ViewData["Title"] = "Wellbeing report";
     ViewData["PageClass"] = "report-page";
@@ -45,20 +47,20 @@
 @{
     var childName = Model.ChildName;
     var childAge = Model.ChildAge;
-    var gradeDisplay = !string.IsNullOrWhiteSpace(Model.GradeOrAgeGroup) &&
-                       !Model.GradeOrAgeGroup.Trim().Equals($"Age {childAge}", StringComparison.OrdinalIgnoreCase)
-        ? $"Age {childAge} · {Model.GradeOrAgeGroup.Trim()}"
-        : $"Age {childAge}";
+    var profileSummary = ViewBag.ProfileSummary as ChildProfileReportSummary;
+    var reportData = ViewBag.ReportData as WellbeingReportData;
+    var gradeDisplay = profileSummary is not null
+        ? ChildProfilePolicy.FormatAgeDisplay(profileSummary)
+        : (!string.IsNullOrWhiteSpace(Model.GradeOrAgeGroup) &&
+           !Model.GradeOrAgeGroup.Trim().Equals($"Age {childAge}", StringComparison.OrdinalIgnoreCase)
+            ? $"Age {childAge} · {Model.GradeOrAgeGroup.Trim()}"
+            : $"Age {childAge}");
     var assessmentDate = DateOnly.TryParse(Model.AssessmentDate, out var parsedReportDate)
         ? parsedReportDate.ToString("MMMM dd, yyyy")
         : Model.AssessmentDate;
     var assessmentId = Model.AssessmentId;
     var pattern = Model.OverallPattern;
     var summary = Model.Summary;
-    var emotionalScore = Model.CategoryScores?.EmotionalWellbeing ?? 0;
-    var academicScore = Model.CategoryScores?.AcademicStress ?? 0;
-    var socialScore = Model.CategoryScores?.SocialRelationships ?? 0;
-    var lifestyleScore = Model.CategoryScores?.SleepAndLifestyle ?? 0;
     var strengths = Model.Strengths.Split('\n', StringSplitOptions.RemoveEmptyEntries);
     var concerns = Model.AreasOfConcern.Split('\n', StringSplitOptions.RemoveEmptyEntries);
     var suggestions = Model.Suggestions.Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -106,32 +108,16 @@
                     <span class="card-kicker">02 · Emotional wellbeing</span>
                     <h3>Finding their balance</h3>
                     <p>Awareness of feelings and ability to find calm during everyday routines.</p>
-                    <div class="report-meter">
-                        <div class="d-flex justify-content-between">
-                            <span>Wellbeing score</span>
-                            <strong>@emotionalScore%</strong>
-                        </div>
-                        <div class="progress">
-                            <div class="progress-bar bg-lavender" role="progressbar" style="width:@emotionalScore%" aria-valuenow="@emotionalScore" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div>
+                    <p class="small text-muted mb-0">Qualitative reflection only — MindCare does not assign a numeric wellbeing percentage.</p>
                 </div>
             </div>
             <div class="col-lg-6">
                 <div class="report-observation">
                     <span class="section-icon peach"><i class="bi bi-book"></i></span>
-                    <span class="card-kicker">03 · Academic stress & focus</span>
+                    <span class="card-kicker">03 · Academic stress &amp; focus</span>
                     <h3>Making schoolwork feel manageable</h3>
                     <p>Ability to manage school pressures, focus on studies, and balance learning.</p>
-                    <div class="report-meter">
-                        <div class="d-flex justify-content-between">
-                            <span>Coping score</span>
-                            <strong>@academicScore%</strong>
-                        </div>
-                        <div class="progress">
-                            <div class="progress-bar bg-peach" role="progressbar" style="width:@academicScore%" aria-valuenow="@academicScore" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div>
+                    <p class="small text-muted mb-0">Reviewed qualitatively alongside parent-child check-ins.</p>
                 </div>
             </div>
             <div class="col-lg-6">
@@ -140,15 +126,7 @@
                     <span class="card-kicker">04 · Social relationships</span>
                     <h3>Connected and supported</h3>
                     <p>Comfort communicating with friends and feeling included by peers.</p>
-                    <div class="report-meter">
-                        <div class="d-flex justify-content-between">
-                            <span>Connection score</span>
-                            <strong>@socialScore%</strong>
-                        </div>
-                        <div class="progress">
-                            <div class="progress-bar bg-mint" role="progressbar" style="width:@socialScore%" aria-valuenow="@socialScore" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div>
+                    <p class="small text-muted mb-0">Reviewed qualitatively from questionnaire responses.</p>
                 </div>
             </div>
             <div class="col-lg-6">
@@ -157,18 +135,24 @@
                     <span class="card-kicker">05 · Sleep and lifestyle</span>
                     <h3>Protecting time to recharge</h3>
                     <p>Restful sleep routines and healthy balance between work and hobbies.</p>
-                    <div class="report-meter">
-                        <div class="d-flex justify-content-between">
-                            <span>Lifestyle score</span>
-                            <strong>@lifestyleScore%</strong>
-                        </div>
-                        <div class="progress">
-                            <div class="progress-bar bg-blue" role="progressbar" style="width:@lifestyleScore%" aria-valuenow="@lifestyleScore" aria-valuemin="0" aria-valuemax="100"></div>
-                        </div>
-                    </div>
+                    <p class="small text-muted mb-0">Reviewed qualitatively from questionnaire responses.</p>
                 </div>
             </div>
         </div>
+        @if (reportData is not null)
+        {
+            <div class="dashboard-card mb-4">
+                <span class="card-kicker">7-day context coverage (@reportData.ReportingPeriod.StartDate.ToString("MMM dd") – @reportData.ReportingPeriod.EndDate.ToString("MMM dd"), @reportData.ReportingPeriod.TimeZoneId)</span>
+                <div class="row g-3 mt-1">
+                    <div class="col-6 col-md-3"><strong>@reportData.DataCoverage.MoodCheckIns</strong> <span class="small text-muted">Mood check-ins</span></div>
+                    <div class="col-6 col-md-3"><strong>@reportData.DataCoverage.JournalEntries</strong> <span class="small text-muted">Journal entries</span></div>
+                    <div class="col-6 col-md-3"><strong>@reportData.DataCoverage.Assessments</strong> <span class="small text-muted">Assessments</span></div>
+                    <div class="col-6 col-md-3"><strong>@reportData.DataCoverage.RelaxationSessions</strong> <span class="small text-muted">Relaxation sessions</span></div>
+                </div>
+            </div>
+        }
+        @await Html.PartialAsync("_ReportFindingsPartial", Model.Findings)
+
         <div class="row g-4 report-section">
             <div class="col-lg-6">
                 <div class="strengths-panel">
@@ -177,7 +161,7 @@
                     <ul class="report-list">
                         @foreach (var s in strengths)
                         {
-                            <li><i class="bi bi-check-circle-fill"></i> @s.TrimStart('-', '•', ' ')</li>
+                            <li><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @ReportDisplayHelper.FormatBulletText(s)</li>
                         }
                     </ul>
                 </div>
@@ -189,7 +173,7 @@
                     <ul class="report-list">
                         @foreach (var c in concerns)
                         {
-                            <li><i class="bi bi-arrow-right-circle-fill"></i> @c.TrimStart('-', '•', ' ')</li>
+                            <li><i class="bi bi-arrow-right-circle-fill" aria-hidden="true"></i> @ReportDisplayHelper.FormatBulletText(c)</li>
                         }
                     </ul>
                 </div>
@@ -197,7 +181,7 @@
         </div>
         <div class="suggestions-panel report-section">
             <div class="section-title">
-                <span class="section-icon mint"><i class="bi bi-lightbulb"></i></span>
+                <span class="section-icon mint"><i class="bi bi-lightbulb" aria-hidden="true"></i></span>
                 <div>
                     <span class="card-kicker">08 · Suggestions for parents</span>
                     <h2>Small ways to offer support</h2>
@@ -208,7 +192,7 @@
                 {
                     <div class="col-md-4">
                         <div class="suggestion">
-                            <p class="mb-0">@tip</p>
+                            <p class="mb-0">@ReportDisplayHelper.FormatBulletText(tip)</p>
                         </div>
                     </div>
                 }
@@ -216,7 +200,7 @@
         </div>
         <div class="disclaimer">
             <i class="bi bi-info-circle"></i>
-            <p class="mb-0"><strong>How to read this report:</strong> The category bars illustrate response patterns for discussion only; they are not clinical scores. This AI-generated report has not been professionally reviewed. It provides informational insights based on questionnaire responses and is not a medical diagnosis or a substitute for professional assessment.</p>
+            <p class="mb-0"><strong>How to read this report:</strong> The domain summaries illustrate qualitative response patterns for discussion only; MindCare does not assign clinical or numeric wellbeing scores. This AI-generated report has not been professionally reviewed. It provides informational insights based on questionnaire responses and is not a medical diagnosis or a substitute for professional assessment.</p>
         </div>
     </div>
 </div>

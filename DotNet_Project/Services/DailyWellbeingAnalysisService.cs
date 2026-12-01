@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using DotNet_Project.Data;
 using DotNet_Project.DTOs;
@@ -44,7 +45,9 @@ public class DailyWellbeingAnalysisService(
     IGeminiAiService geminiAiService,
     IWellbeingReportValidator validator,
     IConfiguration configuration,
-    ILogger<DailyWellbeingAnalysisService> logger) : IDailyWellbeingAnalysisService
+    ILogger<DailyWellbeingAnalysisService> logger,
+    IWellbeingReportDataService? reportDataService = null,
+    IAIReportValidationService? aiValidationService = null) : IDailyWellbeingAnalysisService
 {
     private const string CurrentPromptVersion = "v1";
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> GenerationLocks = new();
@@ -160,6 +163,7 @@ public class DailyWellbeingAnalysisService(
         var lockKey = $"{childProfileId}:{targetDate:yyyy-MM-dd}";
         var gate = GenerationLocks.GetOrAdd(lockKey, _ => new SemaphoreSlim(1, 1));
 
+        var sw = Stopwatch.StartNew();
         await gate.WaitAsync(cancellationToken);
         try
         {
@@ -172,12 +176,18 @@ public class DailyWellbeingAnalysisService(
                 if (existing.GenerationStatus == DailyReportStatuses.Generating &&
                     existing.LastAttemptedAt > DateTime.UtcNow.AddMinutes(-5))
                 {
-                    return MapToResult(existing);
+                    logger.LogInformation("ReportReused ReportType=Daily ChildProfileId={ChildProfileId} ReportDate={ReportDate} Status={Status}", childProfileId, targetDate, existing.GenerationStatus);
+                    logger.LogInformation("ReportPersisted ReportType=Daily ChildProfileId={ChildProfileId} ReportDate={ReportDate} Status={Status} ElapsedMs={ElapsedMs}",
+                childProfileId, targetDate, existing.GenerationStatus, sw.ElapsedMilliseconds);
+            return MapToResult(existing);
                 }
 
                 if (!forceRegenerate && existing.GenerationStatus == DailyReportStatuses.Completed)
                 {
-                    return MapToResult(existing);
+                    logger.LogInformation("ReportReused ReportType=Daily ChildProfileId={ChildProfileId} ReportDate={ReportDate} Status={Status}", childProfileId, targetDate, existing.GenerationStatus);
+                    logger.LogInformation("ReportPersisted ReportType=Daily ChildProfileId={ChildProfileId} ReportDate={ReportDate} Status={Status} ElapsedMs={ElapsedMs}",
+                childProfileId, targetDate, existing.GenerationStatus, sw.ElapsedMilliseconds);
+            return MapToResult(existing);
                 }
 
                 if (forceRegenerate && existing.GenerationStatus != DailyReportStatuses.Stale)
@@ -209,6 +219,12 @@ public class DailyWellbeingAnalysisService(
             }
 
             var parentSafeEvidence = ToParentSafeEvidence(evidence);
+            var dataService = reportDataService ?? new WellbeingReportDataService(db);
+            var validationSvc = aiValidationService ?? new AIReportValidationService();
+            var reportData = await dataService.GetReportDataAsync(
+                childProfileId,
+                ReportingPeriod.ForRollingSevenDays(evidence.ReportingDate),
+                cancellationToken);
             var modelName = configuration["Gemini:Model"]
                 ?? Environment.GetEnvironmentVariable("GEMINI_MODEL")
                 ?? "gemini-flash-lite-latest";
@@ -223,6 +239,10 @@ public class DailyWellbeingAnalysisService(
             {
                 childReport = BuildFallbackChildReport(child.ChildName, evidence, insufficientData: true);
                 parentSummary = BuildFallbackParentSummary(child.ChildName, parentSafeEvidence, insufficientData: true);
+                if (reportData is not null)
+                {
+                    parentSummary.Findings = validationSvc.BuildDeterministicFindings(reportData);
+                }
                 status = DailyReportStatuses.InsufficientData;
                 errorCode = "INSUFFICIENT_DATA";
             }
@@ -233,6 +253,10 @@ public class DailyWellbeingAnalysisService(
                 {
                     childReport = BuildFallbackChildReport(child.ChildName, evidence, insufficientData: false);
                     parentSummary = BuildFallbackParentSummary(child.ChildName, parentSafeEvidence, insufficientData: false);
+                    if (reportData is not null)
+                    {
+                        parentSummary.Findings = validationSvc.BuildDeterministicFindings(reportData);
+                    }
                     status = DailyReportStatuses.Fallback;
                     errorCode = sharedError ?? "GEMINI_UNAVAILABLE";
                 }
@@ -246,6 +270,19 @@ public class DailyWellbeingAnalysisService(
 
                     childReport = childResult ?? BuildFallbackChildReport(child.ChildName, evidence, insufficientData: false);
                     parentSummary = parentResult ?? BuildFallbackParentSummary(child.ChildName, parentSafeEvidence, insufficientData: false);
+
+                    if (reportData is not null)
+                    {
+                        if (parentSummary.Findings.Count == 0 ||
+                            !validationSvc.ValidateFindings(parentSummary.Findings, reportData, out var validatedFindings).IsValid)
+                        {
+                            parentSummary.Findings = validationSvc.BuildDeterministicFindings(reportData);
+                        }
+                        else
+                        {
+                            parentSummary.Findings = validatedFindings;
+                        }
+                    }
 
                     if (childSucceeded && parentSucceeded)
                     {
@@ -263,6 +300,19 @@ public class DailyWellbeingAnalysisService(
                         errorCode = childError ?? parentError ?? "GENERATION_FAILED";
                     }
                 }
+            }
+
+            // R5: Never overwrite a previously valid Completed report when forced regeneration fails
+            if (existing is not null &&
+                forceRegenerate &&
+                existing.GenerationStatus == DailyReportStatuses.Completed &&
+                status == DailyReportStatuses.Fallback)
+            {
+                logger.LogWarning("RegenerationPreservedExisting ReportType=Daily ChildProfileId={ChildProfileId} ReportDate={ReportDate} ErrorCode={ErrorCode} ElapsedMs={ElapsedMs}",
+                    childProfileId, targetDate, errorCode, sw.ElapsedMilliseconds);
+                var preserved = MapToResult(existing);
+                preserved.ErrorCode = "REGENERATION_FAILED_PRESERVED";
+                return preserved;
             }
 
             var nowUtc = DateTime.UtcNow;
@@ -316,6 +366,8 @@ public class DailyWellbeingAnalysisService(
                     .FirstAsync(r => r.ChildProfileId == childProfileId && r.ReportDate == targetDate, cancellationToken);
             }
 
+            logger.LogInformation("ReportPersisted ReportType=Daily ChildProfileId={ChildProfileId} ReportDate={ReportDate} Status={Status} ElapsedMs={ElapsedMs}",
+                childProfileId, targetDate, existing.GenerationStatus, sw.ElapsedMilliseconds);
             return MapToResult(existing);
         }
         finally
@@ -329,8 +381,11 @@ public class DailyWellbeingAnalysisService(
         ChildProfile child,
         CancellationToken cancellationToken)
     {
-        var age = CalculateAge(child.DateOfBirth);
-        var grade = string.IsNullOrWhiteSpace(child.GradeOrAgeGroup) ? $"Age {age}" : child.GradeOrAgeGroup;
+        var profileSummary = ChildProfilePolicy.BuildSummary(child);
+        var age = profileSummary.CalculatedAge;
+        var grade = profileSummary.IsAdultOrOutOfRange
+            ? $"Adult/Demo Profile (Age {age})"
+            : (string.IsNullOrWhiteSpace(child.GradeOrAgeGroup) ? $"Age {age}" : child.GradeOrAgeGroup);
         string? lastError = null;
 
         for (var attempt = 0; attempt < 2; attempt++)
@@ -419,18 +474,9 @@ public class DailyWellbeingAnalysisService(
         return (null, lastError);
     }
 
-    private static DateOnly GetTodayInKolkata()
-    {
-        var istNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, WeeklyInsightService.GetKolkataTimeZone());
-        return DateOnly.FromDateTime(istNow);
-    }
+    private static DateOnly GetTodayInKolkata() => ReportingTimeZone.GetToday();
 
-    private static int CalculateAge(DateOnly dob)
-    {
-        var age = DateTime.UtcNow.Year - dob.Year;
-        if (dob > DateOnly.FromDateTime(DateTime.UtcNow.AddYears(-age))) age--;
-        return Math.Max(1, age);
-    }
+    private static int CalculateAge(DateOnly dob) => ChildProfilePolicy.CalculateAge(dob);
 
     private static ParentSafeWellbeingEvidenceDto ToParentSafeEvidence(WellbeingEvidenceSnapshot snapshot) => new()
     {
@@ -447,6 +493,7 @@ public class DailyWellbeingAnalysisService(
         LatestAssessmentPattern = snapshot.LatestAssessmentPattern,
         ActivityCompletionCounts = snapshot.ActivityCompletionCounts,
         Observations = snapshot.Observations,
+        EvidenceRecords = snapshot.EvidenceRecords,
         MissingSources = snapshot.MissingSources
     };
 

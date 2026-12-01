@@ -112,7 +112,6 @@ public class VoiceContextService(
                 : $"{formattedParent}\n\n{parentMemBlock}";
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         return new VoiceContextResponse
         {
             SessionId = session.SessionId,
@@ -129,7 +128,7 @@ public class VoiceContextService(
             {
                 ChildProfileId = c.Id,
                 ChildFirstName = c.ChildName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? c.ChildName,
-                Age = Math.Max(0, today.Year - c.DateOfBirth.Year - (c.DateOfBirth > today.AddYears(-(today.Year - c.DateOfBirth.Year)) ? 1 : 0))
+                Age = Math.Max(0, ChildProfilePolicy.CalculateAge(c.DateOfBirth))
             }).ToList(),
             RecentConversation = parentHistory
         };

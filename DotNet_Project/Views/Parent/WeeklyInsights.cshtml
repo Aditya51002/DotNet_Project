@@ -1,4 +1,5 @@
 @model DotNet_Project.DTOs.WeeklyInsightViewModel
+@using DotNet_Project.Services
 @{
     ViewData["Title"] = $"{Model.ChildName} - Weekly Emotional Insights";
     ViewData["PageClass"] = "dashboard-page";
@@ -16,7 +17,7 @@
                 <span class="eyebrow">Weekly emotional insights</span>
                 <h1>@Model.ChildName's week</h1>
                 <p class="text-muted mb-0">
-                    @weekRange (Asia/Kolkata)
+                    Calendar week: @weekRange (Asia/Kolkata)
                     @if (Model.IsPartialWeek)
                     {
                         <span class="badge ms-2" style="background:#eef4fe; color:var(--blue-dark);">Partial week in progress</span>
@@ -76,6 +77,23 @@
                 </div>
             </div>
         </div>
+
+        @if (Model.MoodCounts.Count > 0)
+        {
+            <div class="dashboard-card mb-4">
+                <span class="card-kicker">Mood &amp; Activity Breakdown</span>
+                <div class="small text-muted mb-2">Mood check-ins recorded this week (@Model.TotalMoodCheckIns total):</div>
+                <div class="d-flex flex-wrap gap-2">
+                    @foreach (var kv in Model.MoodCounts)
+                    {
+                        var (badgeClass, iconClass, catLabel) = ReportDisplayHelper.GetMoodPresentation(kv.Key);
+                        <span class="badge rounded-pill @badgeClass px-3 py-2" title="@catLabel">
+                            <i class="bi @iconClass me-1" aria-hidden="true"></i>@kv.Key: @kv.Value <span class="visually-hidden">(@catLabel)</span>
+                        </span>
+                    }
+                </div>
+            </div>
+        }
 
         <div class="dashboard-card mb-4">
             <span class="card-kicker">AI-generated interpretation</span>
@@ -152,6 +170,8 @@
                 </div>
             }
         }
+
+        @await Html.PartialAsync("_ReportFindingsPartial", Model.Findings)
 
         @if (Model.DataLimitations.Count > 0)
         {

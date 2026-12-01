@@ -159,7 +159,8 @@ public class WellbeingEvidenceServiceTests
         Assert.Equal(1, safeDto.JournalSentimentDistribution["Mixed"]);
         Assert.Equal(1, safeDto.EmotionIndicatorCounts["Excitement"]);
         Assert.Equal("Positive", safeDto.LatestAssessmentPattern);
-        Assert.Equal(85, safeDto.LatestAssessmentDomainSummary?.EmotionalWellbeing);
+        // R1: Unsupported numeric domain scores are no longer surfaced
+        Assert.Null(safeDto.LatestAssessmentDomainSummary);
         Assert.Equal(1, safeDto.ActivityCompletionCounts["Breathing"]);
 
         // Verify NO raw journal, chat, or support secrets exist anywhere in serialized DTO

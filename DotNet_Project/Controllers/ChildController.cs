@@ -15,19 +15,22 @@ public class ChildController(
     ApplicationDbContext db,
     UserManager<ApplicationUser> userManager,
     ISupportRequestService? supportRequestService = null,
-    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : Controller
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null,
+    IWellbeingReportDataService? reportDataService = null,
+    IAIReportValidationService? aiValidationService = null) : Controller
 {
     public async Task<IActionResult> Index()
     {
         var profile = await User.GetCurrentChildProfileAsync(db, userManager);
         if (profile is null) return Forbid();
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var startUtc = today.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        var endUtc = today.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+        var today = ReportingTimeZone.GetToday();
+        var period = ReportingPeriod.ForSingleDay(today);
+        var startUtc = period.StartUtcInclusive;
+        var endExclusiveUtc = period.EndUtcExclusive;
 
         var todayMoodCount = await db.MoodEntries
-            .CountAsync(m => m.ChildProfileId == profile.Id && m.CreatedAt >= startUtc && m.CreatedAt <= endUtc);
+            .CountAsync(m => m.ChildProfileId == profile.Id && m.CreatedAt >= startUtc && m.CreatedAt < endExclusiveUtc);
 
         var journalSubmittedToday = await db.JournalEntries
             .AnyAsync(j => j.ChildProfileId == profile.Id && j.EntryDate == today);
@@ -128,13 +131,46 @@ public class ChildController(
             themes.AddRange(result.EvidenceSnapshot.EmotionIndicatorCounts.Select(kv => $"{kv.Key} ({kv.Value})"));
         }
 
+        var reportDate = result?.ReportDate ?? parsedDate ?? ReportingTimeZone.GetToday();
+        var rollingPeriod = ReportingPeriod.ForRollingSevenDays(reportDate);
+        var dataSvc = reportDataService ?? new WellbeingReportDataService(db);
+        var validationSvc = aiValidationService ?? new AIReportValidationService();
+        var reportData = await dataSvc.GetReportDataAsync(profile.Id, rollingPeriod);
+        var profileSummary = ChildProfilePolicy.BuildSummary(profile, reportDate);
+
+        var moodTimeline = reportData?.EvidenceRecords
+            .Where(r => r.SourceType == EvidenceSourceType.MoodEntry)
+            .OrderByDescending(r => r.Date)
+            .ToList() ?? [];
+
+        var findings = reportData is not null
+            ? validationSvc.BuildDeterministicFindings(reportData)
+            : [];
+
+        var smallWins = reportData is not null
+            ? ChildWellbeingInsightsBuilder.BuildSmallWins(reportData)
+            : [];
+
+        var helpfulActivities = reportData is not null
+            ? ChildWellbeingInsightsBuilder.BuildHelpfulActivities(reportData)
+            : [];
+
         var vm = new ChildDailyInsightsViewModel
         {
             ChildName = profile.ChildName,
-            ReportDate = result?.ReportDate ?? parsedDate ?? DateOnly.FromDateTime(DateTime.UtcNow),
+            ReportDate = reportDate,
+            ContextStartDate = rollingPeriod.StartDate,
+            ContextEndDate = rollingPeriod.EndDate,
+            ProfileSummary = profileSummary,
             GenerationStatus = result?.GenerationStatus ?? DailyReportStatuses.Failed,
             GeneratedAt = result?.GeneratedAt,
             Report = result?.ChildReport,
+            DataCoverage = reportData?.DataCoverage ?? new WellbeingDataCoverage(),
+            MoodCounts = reportData?.Mood.CategoryCounts ?? new Dictionary<string, int>(),
+            MoodTimeline = moodTimeline,
+            Findings = findings,
+            SmallWins = smallWins,
+            HelpfulActivities = helpfulActivities,
             EmotionThemes = themes.Take(6).ToList(),
             History = history,
             StatusMessage = TempData["DailyInsightMessage"] as string

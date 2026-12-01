@@ -48,6 +48,9 @@ public class WeeklyInsightAiResult
 
     [JsonPropertyName("dataLimitations")]
     public List<string> DataLimitations { get; set; } = new();
+
+    [JsonPropertyName("findings")]
+    public List<ReportFinding> Findings { get; set; } = new();
 }
 
 public class WeeklyInsightSummaryItem
@@ -79,4 +82,5 @@ public class WeeklyInsightViewModel
     public List<string> DataLimitations { get; set; } = new();
     public DateTime? GeneratedAt { get; set; }
     public List<WeeklyInsightSummaryItem> PreviousWeeks { get; set; } = new();
+    public List<ReportFinding> Findings { get; set; } = new();
 }

@@ -1,5 +1,6 @@
 @model DotNet_Project.ViewModels.ParentDailySummaryViewModel
 @using DotNet_Project.DTOs
+@using DotNet_Project.Services
 @{
     ViewData["Title"] = $"{Model.ChildName} - Daily Wellbeing Summary";
     ViewData["PageClass"] = "dashboard-page";
@@ -17,9 +18,11 @@
 
         <div class="dashboard-top mt-3">
             <div>
-                <span class="eyebrow">AI-generated parent-safe summary · @Model.ReportDate.ToString("dd MMM yyyy")</span>
+                <span class="eyebrow">AI-generated parent-safe summary · @Model.ReportDate.ToString("MMM dd, yyyy")</span>
                 <h1>@Model.ChildName — Daily Wellbeing Summary</h1>
-                <p class="text-muted mb-0">Observation-oriented, parent-safe summary from aggregated check-ins.</p>
+                <p class="text-muted mb-0">
+                    Rolling 7-day window: @Model.ContextStartDate.ToString("MMM dd") – @Model.ContextEndDate.ToString("MMM dd, yyyy") (Asia/Kolkata) · Observation-oriented, parent-safe summary.
+                </p>
             </div>
             <form asp-action="RegenerateDailyWellbeingSummary" method="post" onsubmit="this.querySelector('button').disabled=true;">
                 @Html.AntiForgeryToken()
@@ -128,32 +131,51 @@
 
                 <div class="col-lg-4">
                     <div class="dashboard-card mb-4">
-                        <span class="card-kicker">Positive Indicators</span>
-                        @if (Model.PositiveIndicators.Count == 0)
+                        <span class="card-kicker">Mood &amp; Activity Breakdown</span>
+                        @if (Model.MoodCounts.Count == 0 && Model.RelaxationCounts.Count == 0)
                         {
-                            <p class="text-muted small mb-0">No aggregated indicators recorded yet.</p>
+                            <p class="text-muted small mb-0">No mood check-ins or relaxation sessions were recorded during this reporting period.</p>
                         }
                         else
                         {
-                            <div class="d-flex flex-wrap gap-2 mt-2">
-                                @foreach (var ind in Model.PositiveIndicators)
-                                {
-                                    <span class="badge rounded-pill bg-success-subtle text-success-emphasis px-3 py-2">@ind</span>
-                                }
-                            </div>
+                            @if (Model.MoodCounts.Count > 0)
+                            {
+                                <div class="small text-muted mb-1">Mood check-ins (@Model.MoodCounts.Values.Sum() total):</div>
+                                <div class="d-flex flex-wrap gap-2 mb-3">
+                                    @foreach (var kv in Model.MoodCounts)
+                                    {
+                                        var (badgeClass, iconClass, catLabel) = ReportDisplayHelper.GetMoodPresentation(kv.Key);
+                                        <span class="badge rounded-pill @badgeClass px-3 py-2" title="@catLabel">
+                                            <i class="bi @iconClass me-1" aria-hidden="true"></i>@kv.Key: @kv.Value <span class="visually-hidden">(@catLabel)</span>
+                                        </span>
+                                    }
+                                </div>
+                            }
+                            @if (Model.RelaxationCounts.Count > 0)
+                            {
+                                <div class="small text-muted mb-1">Relaxation sessions (@Model.RelaxationCounts.Values.Sum() total):</div>
+                                <div class="d-flex flex-wrap gap-2">
+                                    @foreach (var kv in Model.RelaxationCounts)
+                                    {
+                                        <span class="badge rounded-pill bg-info-subtle text-info-emphasis border border-info-subtle px-3 py-2">
+                                            <i class="bi bi-wind me-1" aria-hidden="true"></i>@kv.Key: @kv.Value
+                                        </span>
+                                    }
+                                </div>
+                            }
                         }
                     </div>
 
                     <div class="dashboard-card mb-4">
-                        <span class="card-kicker">Limitations &amp; Data Coverage</span>
+                        <span class="card-kicker">Information Recorded (7-Day Window)</span>
                         @if (Model.DataCoverage.Count > 0)
                         {
                             <ul class="list-unstyled small mb-3">
                                 @foreach (var cov in Model.DataCoverage)
                                 {
                                     <li class="d-flex justify-content-between py-1 border-bottom">
-                                        <span>@cov.SourceName</span>
-                                        <strong>@cov.ContextWindowCount (7d)</strong>
+                                        <span>@ReportDisplayHelper.GetCoverageSourceLabel(cov.SourceName)</span>
+                                        <strong>@(cov.ContextWindowCount > 0 ? $"{cov.ContextWindowCount} recorded" : "None recorded")</strong>
                                     </li>
                                 }
                             </ul>
@@ -170,6 +192,8 @@
                     </div>
                 </div>
             </div>
+
+            @await Html.PartialAsync("_ReportFindingsPartial", Model.Findings)
         }
 
         <div class="dashboard-card mt-4">
@@ -187,8 +211,8 @@
                         <a asp-action="DailyWellbeingSummary" asp-route-childId="@Model.ChildProfileId" asp-route-date="@h.ReportDate.ToString("yyyy-MM-dd")"
                            class="list-group-item list-group-item-action d-flex justify-content-between align-items-center px-0">
                             <div>
-                                <strong>@h.ReportDate.ToString("dd MMM yyyy")</strong>
-                                <div class="small text-muted">@(h.Summary?.Summary is string s && s.Length > 100 ? s[..100] + "..." : h.Summary?.Summary ?? "No summary")</div>
+                                <strong>@h.ReportDate.ToString("MMM dd, yyyy")</strong>
+                                <div class="small text-muted">@ReportDisplayHelper.TruncateOnWordBoundary(h.Summary?.Summary)</div>
                             </div>
                             <span class="badge bg-light text-dark border">@h.GenerationStatus</span>
                         </a>

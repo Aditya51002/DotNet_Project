@@ -21,7 +21,8 @@ public class ParentController(
     IJournalSentimentService sentimentService,
     IWeeklyInsightService weeklyInsightService,
     ISupportRequestService supportRequestService,
-    IDailyWellbeingAnalysisService? dailyAnalysisService = null) : Controller
+    IDailyWellbeingAnalysisService? dailyAnalysisService = null,
+    IWellbeingReportDataService? reportDataService = null) : Controller
 {
     private const string CredentialsTempDataKey = "ChildCredentials";
 
@@ -142,11 +143,14 @@ public class ParentController(
     [HttpPost, ValidateAntiForgeryToken]
     public async Task<IActionResult> AddChild(ChildCreateViewModel model)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (model.DateOfBirth > today)
-            ModelState.AddModelError(nameof(model.DateOfBirth), "Date of birth cannot be in the future.");
-        else if (model.DateOfBirth < today.AddYears(-100))
-            ModelState.AddModelError(nameof(model.DateOfBirth), "Please enter a valid date of birth.");
+        if (model.DateOfBirth.HasValue)
+        {
+            var dobValidation = ChildProfilePolicy.ValidateDateOfBirth(model.DateOfBirth.Value);
+            if (!dobValidation.IsValid && !string.IsNullOrWhiteSpace(dobValidation.ErrorMessage))
+            {
+                ModelState.AddModelError(nameof(model.DateOfBirth), dobValidation.ErrorMessage);
+            }
+        }
 
         var requestedUserName = model.UserName?.Trim();
         if (!string.IsNullOrWhiteSpace(requestedUserName))
@@ -388,22 +392,43 @@ public class ParentController(
             ? await dailyAnalysisService.GetParentHistoryAsync(parentId, childId) ?? []
             : [];
 
+        var reportDate = result?.ReportDate ?? parsedDate ?? ReportingTimeZone.GetToday();
+        var rollingPeriod = ReportingPeriod.ForRollingSevenDays(reportDate);
         var positives = new List<string>();
+        var moodCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var relaxationCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         if (result?.EvidenceSnapshot is not null)
         {
-            positives.AddRange(result.EvidenceSnapshot.MoodDistribution.Select(kv => $"Mood: {kv.Key} ({kv.Value})"));
-            positives.AddRange(result.EvidenceSnapshot.ActivityCompletionCounts.Select(kv => $"Relaxation: {kv.Key} ({kv.Value})"));
+            foreach (var kv in result.EvidenceSnapshot.MoodDistribution)
+            {
+                moodCounts[kv.Key] = kv.Value;
+                if (kv.Key.Equals("Great", StringComparison.OrdinalIgnoreCase) ||
+                    kv.Key.Equals("Good", StringComparison.OrdinalIgnoreCase))
+                {
+                    positives.Add($"Mood: {kv.Key} ({kv.Value})");
+                }
+            }
+            foreach (var kv in result.EvidenceSnapshot.ActivityCompletionCounts)
+            {
+                relaxationCounts[kv.Key] = kv.Value;
+                positives.Add($"Relaxation: {kv.Key} ({kv.Value})");
+            }
         }
 
         var vm = new ParentDailySummaryViewModel
         {
             ChildProfileId = childId,
             ChildName = childProfile.ChildName,
-            ReportDate = result?.ReportDate ?? parsedDate ?? DateOnly.FromDateTime(DateTime.UtcNow),
+            ReportDate = reportDate,
+            ContextStartDate = result?.EvidenceSnapshot?.ContextStartDate ?? rollingPeriod.StartDate,
+            ContextEndDate = result?.EvidenceSnapshot?.ContextEndDate ?? rollingPeriod.EndDate,
             GenerationStatus = result?.GenerationStatus ?? DailyReportStatuses.Failed,
             GeneratedAt = result?.GeneratedAt,
             Summary = result?.ParentSummary,
             PositiveIndicators = positives.Take(6).ToList(),
+            MoodCounts = moodCounts,
+            RelaxationCounts = relaxationCounts,
+            Findings = result?.ParentSummary?.Findings ?? [],
             DataCoverage = result?.DataCoverage ?? [],
             History = history,
             StatusMessage = TempData["DailySummaryMessage"] as string
@@ -604,6 +629,15 @@ public class ParentController(
         }
 
         var reportResponse = reportService.FormatResponse(report, assessment, assessment.ChildProfile);
+        var dataService = reportDataService ?? new WellbeingReportDataService(db);
+        var period = ReportingPeriod.ForRollingSevenDays(assessment.AssessmentDate);
+        var reportData = await dataService.GetParentReportDataAsync(parentId, assessment.ChildProfileId, period);
+        ViewBag.ReportData = reportData;
+        if (reportData is not null)
+        {
+            reportResponse.Findings = new AIReportValidationService().BuildDeterministicFindings(reportData);
+        }
+        ViewBag.ProfileSummary = ChildProfilePolicy.BuildSummary(assessment.ChildProfile, assessment.AssessmentDate);
         return View(reportResponse);
     }
 

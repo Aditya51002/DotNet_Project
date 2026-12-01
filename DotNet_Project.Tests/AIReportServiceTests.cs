@@ -54,11 +54,9 @@ public class AIReportServiceTests
 
         var formatted = service.FormatResponse(report, assessment, profile);
         Assert.Equal("Alex Smith", formatted.ChildName);
-        Assert.Equal(87, formatted.CategoryScores.SocialRelationships);
-        Assert.Equal(87, formatted.CategoryScores.SleepAndLifestyle);
-        Assert.Equal(87, formatted.CategoryScores.SelfConfidence);
-        Assert.Equal(62, formatted.CategoryScores.EmotionalWellbeing);
-        Assert.Equal(62, formatted.CategoryScores.AcademicStress);
+        // R1: Unsupported percentage scores are no longer generated or stored
+        Assert.Null(report.CategoryScoresJson);
+        Assert.Equal(0, formatted.CategoryScores.EmotionalWellbeing);
     }
 
     [Fact]

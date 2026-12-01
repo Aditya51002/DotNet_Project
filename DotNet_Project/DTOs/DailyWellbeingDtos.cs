@@ -39,6 +39,7 @@ public class ParentDailySummaryDto
     public List<string> DataLimitations { get; set; } = new();
     public string ConfidenceLevel { get; set; } = "Low";
     public bool IsFallback { get; set; }
+    public List<ReportFinding> Findings { get; set; } = new();
 }
 
 public class DailyWellbeingReportResult

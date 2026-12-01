@@ -175,6 +175,7 @@ public class AIReportResponse
     public CategoryScoresDto CategoryScores { get; set; } = new();
     public string OverallPattern { get; set; } = "Positive";
     public DateTime GeneratedAt { get; set; }
+    public List<ReportFinding> Findings { get; set; } = new();
 }
 
 public class ChatMessageRequest

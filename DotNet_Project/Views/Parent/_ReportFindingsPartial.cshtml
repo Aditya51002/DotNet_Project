@@ -1,0 +1,69 @@
+@model IReadOnlyList<DotNet_Project.DTOs.ReportFinding>
+@using DotNet_Project.Services
+@if (Model is not null && Model.Count > 0)
+{
+    <div class="dashboard-card mt-4 mb-4">
+        <span class="card-kicker">Evidence-grounded observations</span>
+        <h3 class="h5 mb-3">What the recorded information shows</h3>
+        <div class="row g-3">
+            @foreach (var finding in Model)
+            {
+                var (badgeClass, strengthLabel) = ReportDisplayHelper.GetEvidenceStrengthBadge(finding.EvidenceStrength);
+                <div class="col-12">
+                    <div class="border rounded-4 p-3 bg-light-subtle">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                            <strong class="h6 mb-0">@finding.Title</strong>
+                            <span class="badge rounded-pill @badgeClass">@strengthLabel</span>
+                        </div>
+
+                        <div class="mb-2">
+                            <span class="small fw-semibold text-uppercase text-muted d-block">Recorded observation</span>
+                            <p class="mb-1">@finding.Observation</p>
+                            @if (finding.Evidence.Count > 0)
+                            {
+                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                    @foreach (var ev in finding.Evidence.Take(7))
+                                    {
+                                        <span class="badge bg-white text-dark border fw-normal">
+                                            @ReportDisplayHelper.FormatEvidenceDate(ev.Date): @ev.Value
+                                        </span>
+                                    }
+                                    @if (finding.Evidence.Count > 7)
+                                    {
+                                        <span class="badge bg-white text-muted border fw-normal">+@(finding.Evidence.Count - 7) more</span>
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mb-2">
+                            <span class="small fw-semibold text-uppercase text-muted d-block">What this might suggest</span>
+                            <p class="mb-0 text-muted">@finding.Interpretation</p>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(finding.Recommendation))
+                        {
+                            <div class="mb-2">
+                                <span class="small fw-semibold text-uppercase text-muted d-block">Where support may help</span>
+                                <p class="mb-0">@finding.Recommendation</p>
+                            </div>
+                        }
+
+                        @if (finding.Limitations.Count > 0)
+                        {
+                            <div>
+                                <span class="small fw-semibold text-uppercase text-muted d-block">Data limitations</span>
+                                <ul class="small text-muted mb-0 ps-3">
+                                    @foreach (var lim in finding.Limitations)
+                                    {
+                                        <li>@lim</li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+}
