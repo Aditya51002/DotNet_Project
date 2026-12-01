@@ -74,12 +74,18 @@ def build_execution_plan(
 
     steps: list[PlanStep] = []
     for idx, spec in enumerate(selected_specs, start=1):
+        raw_params = dict(intent.parameters)
+        if spec.allowed_parameters:
+            allowed_set = set(spec.allowed_parameters)
+            step_params = {k: v for k, v in raw_params.items() if k in allowed_set}
+        else:
+            step_params = raw_params
         steps.append(
             PlanStep(
                 step=idx,
                 action=spec.capability_id,
                 description=spec.description or spec.name,
-                parameters=dict(intent.parameters),
+                parameters=step_params,
                 depends_on=[idx - 1] if idx > 1 else [],
             )
         )

@@ -11,6 +11,7 @@ class WorkerAgentState(TypedDict):
     user_role: str
     child_profile_id: int | None
     authorized_child_ids: list[int]
+    execution_token: str | None
 
     conversation_id: str | None
     voice_session_id: str | None

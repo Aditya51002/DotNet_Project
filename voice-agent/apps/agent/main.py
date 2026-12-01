@@ -184,8 +184,10 @@ async def sales_entrypoint(ctx: JobContext) -> None:
     ctx.add_shutdown_callback(stop_limit_timer)
 
 
-def parse_mindcare_metadata(metadata: str, settings: Settings) -> tuple[str, str, str, int | None]:
-    """Parse trusted dispatch metadata placed by the backend."""
+def parse_mindcare_dispatch_metadata(
+    metadata: str, settings: Settings
+) -> tuple[str, str, str, int | None, str | None]:
+    """Parse trusted dispatch metadata including authoritative conversation_id."""
     try:
         data = json.loads(metadata or "{}")
     except (ValueError, TypeError):
@@ -196,13 +198,27 @@ def parse_mindcare_metadata(metadata: str, settings: Settings) -> tuple[str, str
     user_id = str(data.get("user_id") or "")
     child_id = data.get("child_profile_id")
     child_profile_id = int(child_id) if isinstance(child_id, int) else None
+    raw_conv = data.get("conversation_id")
+    conversation_id = (
+        raw_conv.strip()
+        if isinstance(raw_conv, str) and raw_conv.strip() and raw_conv.strip().lower() != "default"
+        else None
+    )
+    return mode, session_id, user_id, child_profile_id, conversation_id
+
+
+def parse_mindcare_metadata(metadata: str, settings: Settings) -> tuple[str, str, str, int | None]:
+    """Parse trusted dispatch metadata placed by the backend (4-tuple compat)."""
+    mode, session_id, user_id, child_profile_id, _ = parse_mindcare_dispatch_metadata(metadata, settings)
     return mode, session_id, user_id, child_profile_id
 
 
 @server.rtc_session(agent_name=MINDCARE_DISPATCH_NAME)
 async def mindcare_entrypoint(ctx: JobContext) -> None:
     settings = get_settings()
-    mode, session_id, user_id, child_profile_id = parse_mindcare_metadata(ctx.job.metadata, settings)
+    mode, session_id, user_id, child_profile_id, conversation_id = parse_mindcare_dispatch_metadata(
+        ctx.job.metadata, settings
+    )
     session = build_session(settings, ctx.proc.userdata["vad"])
     background: set[asyncio.Task] = set()
 
@@ -283,7 +299,11 @@ async def mindcare_entrypoint(ctx: JobContext) -> None:
         on_capability_result=lambda res: publish("capability_result", res.model_dump(mode="json")),
         acoustic_processor=acoustic_processor,
         worker_runtime=worker_runtime,
-        on_navigation=lambda route: publish("navigation", {"route": route}),
+        conversation_id=conversation_id,
+        on_navigation=lambda route: publish(
+            "navigation", {"route": route, "conversationId": conversation_id, "requiresConfirmation": True}
+        ),
+        on_navigation_event=lambda payload: publish("navigation", payload),
     )
     last_agent_message = ""
 

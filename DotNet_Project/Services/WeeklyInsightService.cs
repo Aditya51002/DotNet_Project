@@ -339,6 +339,7 @@ public class WeeklyInsightService(
 
         return new WeeklyInsightViewModel
         {
+            ReportId = entity.Id,
             ChildProfileId = child.Id,
             ChildName = child.ChildName,
             WeekStartDate = entity.WeekStartDate,

@@ -60,6 +60,10 @@ class HttpCapabilityExecutor(CapabilityExecutor):
         headers = {}
         if self._service_token:
             headers["X-MindCare-Service-Token"] = self._service_token
+        if execution_context.get("execution_token"):
+            headers["X-MindCare-Execution-Token"] = str(execution_context["execution_token"])
+        if execution_context.get("correlation_id"):
+            headers["X-Correlation-ID"] = str(execution_context["correlation_id"])
 
         task_id = str(execution_context.get("task_id") or "")
         step_id = str(execution_context.get("step_id") or "")

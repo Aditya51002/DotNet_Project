@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
+using DotNet_Project.Services.Capabilities;
 using Microsoft.EntityFrameworkCore;
 
 namespace DotNet_Project.Services.Voice;
@@ -36,7 +37,8 @@ public interface IVoiceSessionService
 
 public class VoiceSessionService(
     ApplicationDbContext db,
-    ILiveKitTokenService tokenService) : IVoiceSessionService
+    ILiveKitTokenService tokenService,
+    IMindCareContextService? contextService = null) : IVoiceSessionService
 {
     public async Task<VoiceSessionResponse> CreateSessionAsync(
         string userId,
@@ -95,9 +97,27 @@ public class VoiceSessionService(
         }
 
         var sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        var conversationId = !string.IsNullOrWhiteSpace(request.ConversationId)
-            ? request.ConversationId.Trim()
-            : (isParent ? $"pconv-voice-{sessionId[..12]}" : $"conv-voice-{sessionId[..12]}");
+        var role = isParent ? "Parent" : "Child";
+        string? resolvedExistingConvId = contextService is not null
+            ? await contextService.ResolveActiveConversationIdAsync(userId, role, request.ConversationId, cancellationToken)
+            : (!string.IsNullOrWhiteSpace(request.ConversationId) && !string.Equals(request.ConversationId.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+                ? request.ConversationId.Trim()
+                : null);
+
+        var conversationId = resolvedExistingConvId
+            ?? (isParent ? $"pconv-{Guid.NewGuid():N}" : $"conv-{Guid.NewGuid():N}");
+
+        // Restore active child from existing durable logical conversation when parent didn't pass an explicit override
+        if (isParent && !resolvedChildProfileId.HasValue && contextService is not null)
+        {
+            var existingCtx = await contextService.ResolveContextAsync(
+                userId, role, conversationId, null, "voice_session_init", cancellationToken);
+            if (existingCtx.ChildProfileId.HasValue && existingCtx.AuthorizedChildIds.Contains(existingCtx.ChildProfileId.Value))
+            {
+                resolvedChildProfileId = existingCtx.ChildProfileId.Value;
+            }
+        }
+
         var roomName = $"mc-voice-{sessionId[..16]}";
         var participantIdentity = $"{(isParent ? "parent" : "child")}-{sessionId[..8]}";
 
@@ -107,7 +127,8 @@ public class VoiceSessionService(
             participantIdentity,
             request.VoiceMode,
             userId,
-            resolvedChildProfileId);
+            resolvedChildProfileId,
+            conversationId);
 
         var now = DateTime.UtcNow;
         var entity = new VoiceSession
@@ -126,6 +147,18 @@ public class VoiceSessionService(
 
         db.VoiceSessions.Add(entity);
         await db.SaveChangesAsync(cancellationToken);
+
+        // Persist initial logical conversation context binding so voice & text share exact child/conversation identity immediately
+        if (contextService is not null)
+        {
+            var resolved = await contextService.ResolveContextAsync(
+                userId, role, conversationId, resolvedChildProfileId, "voice_session_init", cancellationToken);
+            if (resolved.ConversationContext is not null)
+            {
+                await contextService.SaveConversationContextAsync(
+                    userId, role, conversationId, resolved.ConversationContext, cancellationToken);
+            }
+        }
 
         return new VoiceSessionResponse
         {

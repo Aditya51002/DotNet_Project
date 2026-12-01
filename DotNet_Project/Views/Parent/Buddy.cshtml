@@ -7,6 +7,7 @@
      data-storage-key="mindcare-parent-buddy-conversation-id"
      data-size-key="mindcare-parent-buddy-shell-size"
      data-user-sender="parent"
+     data-user-role="Parent"
      data-conv-prefix="pconv"
      data-greeting="Hello! I’m Parent Buddy. I’m here to share calm, practical ideas for everyday parenting questions. What’s on your mind today?">
     <div class="container buddy-container">
@@ -78,7 +79,7 @@
                     <button type="button" class="prompt-chip">Creating healthy routines.</button>
                     <button type="button" class="prompt-chip">Handling difficult conversations.</button>
                 </div>
-                <form class="buddy-composer" id="buddyForm" data-endpoint="/Parent/Buddy/SendMessage">
+                <form class="buddy-composer" id="buddyForm" data-endpoint="/api/worker/buddy/turn">
                     <label class="visually-hidden" for="buddyInput">Message Parent Buddy</label>
                     <textarea id="buddyInput" name="Message" rows="1" maxlength="500" placeholder="Ask a parenting question..." autocomplete="off"></textarea>
                     <input type="hidden" name="ConversationId" id="conversationId">

@@ -64,12 +64,15 @@ class HttpWorkflowStateStore(WorkflowStateStore):
 
     async def save_checkpoint(self, task_id: str, user_id: str, state: dict[str, Any]) -> None:
         headers = {"X-MindCare-Service-Token": self._service_token} if self._service_token else {}
+        if state.get("execution_token"):
+            headers["X-MindCare-Execution-Token"] = str(state["execution_token"])
+        sid = state.get("voice_session_id") or ("" if state.get("execution_token") else (state.get("conversation_id") or task_id))
         payload = {
             "workflowId": task_id,
-            "sessionId": state.get("voice_session_id") or state.get("conversation_id") or task_id,
+            "sessionId": sid,
             "workflowType": (state.get("execution_plan") or {}).get("task_type", "worker_task"),
             "state": state.get("task_status", "running"),
-            "stateJson": json.dumps(state),
+            "stepsJson": json.dumps(state),
             "childProfileId": state.get("child_profile_id"),
             "correlationId": state.get("request_id"),
         }
@@ -80,16 +83,29 @@ class HttpWorkflowStateStore(WorkflowStateStore):
         except Exception as exc:
             raise PersistenceUnavailableError(f"Failed to save workflow checkpoint: {exc}") from exc
 
-    async def load_checkpoint(self, task_id: str, user_id: str) -> dict[str, Any] | None:
+    async def load_checkpoint(
+        self,
+        task_id: str,
+        user_id: str,
+        session_id: str | None = None,
+        execution_token: str | None = None,
+    ) -> dict[str, Any] | None:
         headers = {"X-MindCare-Service-Token": self._service_token} if self._service_token else {}
+        if execution_token:
+            headers["X-MindCare-Execution-Token"] = execution_token
+        params = {"sessionId": session_id} if session_id else {}
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
-                res = await client.get(f"{self._base_url}/api/capabilities/workflows/{task_id}", headers=headers)
+                res = await client.get(
+                    f"{self._base_url}/api/capabilities/workflows/{task_id}",
+                    headers=headers,
+                    params=params,
+                )
                 if res.status_code == 404:
                     return None
                 res.raise_for_status()
                 body = res.json()
-                raw = body.get("stateJson")
+                raw = body.get("stepsJson") or body.get("stateJson")
                 return json.loads(raw) if raw else None
         except PersistenceUnavailableError:
             raise

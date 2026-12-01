@@ -62,6 +62,7 @@ public class WeeklyInsightSummaryItem
 
 public class WeeklyInsightViewModel
 {
+    public int? ReportId { get; set; }
     public int ChildProfileId { get; set; }
     public string ChildName { get; set; } = string.Empty;
     public DateOnly WeekStartDate { get; set; }

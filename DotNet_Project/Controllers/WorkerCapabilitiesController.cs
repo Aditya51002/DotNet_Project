@@ -23,7 +23,8 @@ public class WorkerCapabilitiesController(
     UserManager<ApplicationUser> userManager,
     IOptions<LiveKitOptions> liveKitOptions,
     IConfiguration configuration,
-    ILogger<WorkerCapabilitiesController> logger) : ControllerBase
+    ILogger<WorkerCapabilitiesController> logger,
+    IWorkerExecutionTokenService? executionTokenService = null) : ControllerBase
 {
     [HttpGet("")]
     public async Task<IActionResult> List(
@@ -87,6 +88,31 @@ public class WorkerCapabilitiesController(
 
             if (string.IsNullOrWhiteSpace(sessionId))
             {
+                if (Request.Headers.TryGetValue("X-MindCare-Execution-Token", out var execToken) &&
+                    executionTokenService is not null)
+                {
+                    var grant = executionTokenService.ValidateToken(execToken.ToString());
+                    if (grant is null)
+                    {
+                        return (null, Unauthorized(ApiErrorResponse.WithError("Invalid or expired worker execution token.")));
+                    }
+
+                    var grantUser = await userManager.FindByIdAsync(grant.UserId);
+                    if (grantUser is null)
+                    {
+                        return (null, Unauthorized(ApiErrorResponse.WithError("Authenticated execution user not found.")));
+                    }
+
+                    var grantRoles = await userManager.GetRolesAsync(grantUser);
+                    var grantRole = grantRoles.Contains("Parent", StringComparer.OrdinalIgnoreCase)
+                        ? "Parent"
+                        : grantRoles.Contains("Child", StringComparer.OrdinalIgnoreCase)
+                            ? "Child"
+                            : null;
+
+                    return grantRole is null ? (null, Forbid()) : (grantRole, null);
+                }
+
                 return (null, BadRequest(ApiErrorResponse.WithError("sessionId is required for service capability discovery.")));
             }
 

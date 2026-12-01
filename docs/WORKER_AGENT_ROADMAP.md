@@ -45,6 +45,10 @@
 - **Prerequisites**: H7.
 - **Deliverables**: `IMindCareContextService` (`WorkflowInstances` durable conversation context), `GET/POST /api/worker/buddy/context`, automatic child name resolution & active child continuity, `mood.get_trends` & parent `assessment.get_history`, real parent routes with `?childId=`, report-grounded follow-ups, and H8 regression suites (`test_worker_h8_context_intelligence.py`, `WorkerContextIntelligenceH8Tests.cs`).
 
+## Phase H8.1 — Worker Agent Runtime Integration Repair *(Complete)*
+- **Prerequisites**: H8.
+- **Deliverables**: Authoritative shared Text + Voice `ConversationId` & tombstone end-conversation isolation, `WorkerExecutionTokenService` (`X-MindCare-Execution-Token`) + `HttpWorkflowStateStore` `stepsJson` fix, explicit `WorkerRoutingCategories`/`WorkerRoutingStatuses` (blocking silent fallback on app requests), `EvidenceResponseGenerator` grounded over standardized v2.0 report contracts (`previousWeekComparison`, `NotGenerated`/`NoData`/`InvalidChild`/`Unauthorized`), role-separated navigation allowlists + `voice-buddy.js` `navigation` handler + `POST /api/worker/buddy/confirm-navigation`, live dual-server Section 13 E2E verification, and H8.1 documentation + test suites (`test_worker_h8_1_integration.py`, `WorkerIntegrationH8_1Tests.cs`).
+
 ## Phase I — Website Navigation & Activity Orchestration
 - **Deliverables**: Natural-language navigation (`navigation.open_page`) and Relaxation Corner orchestration (`breathing.start`, `game.start`).
 

@@ -59,6 +59,7 @@ class WorkerOrchestrator:
             "user_role": user_context.user_role,
             "child_profile_id": user_context.child_profile_id,
             "authorized_child_ids": list(user_context.authorized_child_ids),
+            "execution_token": user_context.execution_token,
             "conversation_id": conversation_id,
             "voice_session_id": voice_session_id,
             "execution_plan": plan.model_dump(mode="json"),

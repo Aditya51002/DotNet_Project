@@ -10,6 +10,12 @@ namespace DotNet_Project.Services.Capabilities;
 
 public interface IMindCareContextService
 {
+    Task<string?> ResolveActiveConversationIdAsync(
+        string userId,
+        string role,
+        string? requestedConversationId = null,
+        CancellationToken cancellationToken = default);
+
     Task<MindCareResolvedContextDto> ResolveContextAsync(
         string userId,
         string role,
@@ -34,6 +40,7 @@ public interface IMindCareContextService
 public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareContextService
 {
     private const string ContextWorkflowType = "BuddyConversationContext";
+    private static readonly TimeSpan PendingClarificationTtl = TimeSpan.FromHours(2);
     private static readonly string[] ParentSafeCategories =
         ["weekly_insights", "daily_insights", "latest_reports", "assessment_history", "mood_trends", "child_profile"];
     private static readonly string[] ChildSelfCategories =
@@ -43,6 +50,136 @@ public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareC
     {
         PropertyNameCaseInsensitive = true
     };
+
+    private static string? NormalizeConversationId(string? conversationId)
+    {
+        if (string.IsNullOrWhiteSpace(conversationId)) return null;
+        var trimmed = conversationId.Trim();
+        return string.Equals(trimmed, "default", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
+    }
+
+    public async Task<string?> ResolveActiveConversationIdAsync(
+        string userId,
+        string role,
+        string? requestedConversationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return null;
+
+        var completedWfIds = await db.WorkflowInstances
+            .AsNoTracking()
+            .Where(w => w.UserId == userId &&
+                        w.WorkflowType == ContextWorkflowType &&
+                        w.State == WorkflowStates.Completed)
+            .Select(w => w.WorkflowId)
+            .ToListAsync(cancellationToken);
+        var endedSet = completedWfIds.ToHashSet(StringComparer.Ordinal);
+
+        bool IsEnded(string? convId) =>
+            !string.IsNullOrWhiteSpace(convId) && endedSet.Contains(BuildContextWorkflowId(userId, convId));
+
+        var normalizedRequested = NormalizeConversationId(requestedConversationId);
+        if (normalizedRequested is not null && !IsEnded(normalizedRequested))
+        {
+            return normalizedRequested;
+        }
+
+        // 1. Active voice session (authoritative for ongoing voice continuity)
+        var activeVoiceConv = await db.VoiceSessions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.Status == VoiceSessionStatuses.Active)
+            .OrderByDescending(s => s.StartedAt)
+            .Select(s => s.ConversationId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var normalizedVoice = NormalizeConversationId(activeVoiceConv);
+        if (normalizedVoice is not null && !IsEnded(normalizedVoice))
+        {
+            return normalizedVoice;
+        }
+
+        // 2. Running durable conversation context
+        var runningContexts = await db.WorkflowInstances
+            .AsNoTracking()
+            .Where(w => w.UserId == userId &&
+                        w.WorkflowType == ContextWorkflowType &&
+                        w.State == WorkflowStates.Running)
+            .OrderByDescending(w => w.UpdatedAt)
+            .Take(5)
+            .Select(w => new { w.SessionId, w.StepsJson })
+            .ToListAsync(cancellationToken);
+
+        foreach (var ctxRow in runningContexts)
+        {
+            string? candidate = NormalizeConversationId(ctxRow.SessionId);
+            if (!string.IsNullOrWhiteSpace(ctxRow.StepsJson))
+            {
+                try
+                {
+                    var dto = JsonSerializer.Deserialize<ConversationContextDto>(ctxRow.StepsJson, JsonOpts);
+                    candidate = NormalizeConversationId(dto?.ConversationId) ?? candidate;
+                }
+                catch
+                {
+                    // Ignore malformed context JSON and fall back to SessionId
+                }
+            }
+            if (candidate is not null && !IsEnded(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        // 3. Most recent non-ended message conversation (legacy continuity without resurrecting ended conversations)
+        if (string.Equals(role, "Parent", StringComparison.OrdinalIgnoreCase))
+        {
+            var recentParentConvs = await db.ParentChatMessages
+                .AsNoTracking()
+                .Where(m => m.ParentUserId == userId)
+                .OrderByDescending(m => m.CreatedAt)
+                .Take(20)
+                .Select(m => m.ConversationId)
+                .ToListAsync(cancellationToken);
+
+            foreach (var cid in recentParentConvs)
+            {
+                var norm = NormalizeConversationId(cid);
+                if (norm is not null && !IsEnded(norm))
+                {
+                    return norm;
+                }
+            }
+        }
+        else
+        {
+            var childIds = await db.ChildProfiles
+                .AsNoTracking()
+                .Where(c => c.ChildUserId == userId)
+                .Select(c => c.Id)
+                .ToListAsync(cancellationToken);
+
+            if (childIds.Count > 0)
+            {
+                var recentChildConvs = await db.ChatMessages
+                    .AsNoTracking()
+                    .Where(m => childIds.Contains(m.ChildProfileId))
+                    .OrderByDescending(m => m.CreatedAt)
+                    .Take(20)
+                    .Select(m => m.ConversationId)
+                    .ToListAsync(cancellationToken);
+
+                foreach (var cid in recentChildConvs)
+                {
+                    var norm = NormalizeConversationId(cid);
+                    if (norm is not null && !IsEnded(norm))
+                    {
+                        return norm;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
 
     public async Task<MindCareResolvedContextDto> ResolveContextAsync(
         string userId,
@@ -97,19 +234,28 @@ public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareC
         }
 
         ConversationContextDto? convContext = null;
-        if (!string.IsNullOrWhiteSpace(conversationId))
+        var normalizedConvId = NormalizeConversationId(conversationId);
+        if (normalizedConvId is not null)
         {
-            var wfId = BuildContextWorkflowId(userId, conversationId.Trim());
+            var wfId = BuildContextWorkflowId(userId, normalizedConvId);
+            // Do not hard-drop an ongoing logical conversation when temporary workflow TTL expires;
+            // only completed conversations are ended, while stale temporary clarifications expire independently.
             var saved = await db.WorkflowInstances
                 .AsNoTracking()
                 .Where(w => w.WorkflowId == wfId &&
                             w.UserId == userId &&
-                            w.WorkflowType == ContextWorkflowType &&
-                            w.State == WorkflowStates.Running &&
-                            w.ExpiresAt > DateTime.UtcNow)
+                            w.WorkflowType == ContextWorkflowType)
                 .FirstOrDefaultAsync(cancellationToken);
 
-            if (saved is not null && !string.IsNullOrWhiteSpace(saved.StepsJson))
+            if (saved is not null && string.Equals(saved.State, WorkflowStates.Completed, StringComparison.OrdinalIgnoreCase))
+            {
+                convContext = new ConversationContextDto
+                {
+                    ConversationId = normalizedConvId,
+                    IsEnded = true
+                };
+            }
+            else if (saved is not null && string.Equals(saved.State, WorkflowStates.Running, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(saved.StepsJson))
             {
                 try
                 {
@@ -121,38 +267,61 @@ public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareC
                 }
             }
 
-            convContext ??= new ConversationContextDto { ConversationId = conversationId.Trim() };
-            convContext.ConversationId = conversationId.Trim();
+            convContext ??= new ConversationContextDto { ConversationId = normalizedConvId };
+            convContext.ConversationId = normalizedConvId;
 
-            // Revalidate active child ownership against current authorized list
-            if (convContext.ActiveChildProfileId.HasValue && !authorizedIds.Contains(convContext.ActiveChildProfileId.Value))
+            if (!convContext.IsEnded)
             {
-                convContext.ActiveChildProfileId = null;
-                convContext.ActiveChildName = null;
-                convContext.LastReport = null;
+                // Expire stale temporary clarification without wiping logical conversation/child/report state
+                if (!string.IsNullOrWhiteSpace(convContext.PendingClarification?.CreatedAtUtc) &&
+                    DateTime.TryParse(convContext.PendingClarification.CreatedAtUtc, out var createdAt) &&
+                    createdAt.ToUniversalTime() < DateTime.UtcNow.Subtract(PendingClarificationTtl))
+                {
+                    convContext.PendingClarification = null;
+                }
+                else if (saved is not null && saved.ExpiresAt <= DateTime.UtcNow && convContext.PendingClarification is not null && string.IsNullOrWhiteSpace(convContext.PendingClarification.CreatedAtUtc))
+                {
+                    convContext.PendingClarification = null;
+                }
+
+                // Revalidate active child ownership against current authorized list
+                if (convContext.ActiveChildProfileId.HasValue && !authorizedIds.Contains(convContext.ActiveChildProfileId.Value))
+                {
+                    convContext.ActiveChildProfileId = null;
+                    convContext.ActiveChildName = null;
+                    convContext.LastReport = null;
+                }
+
+                // Explicit requested child (e.g., from voice child selector) overrides if owned
+                if (requestedChildId.HasValue && authorizedIds.Contains(requestedChildId.Value))
+                {
+                    var matched = linkedChildren.First(c => c.ChildProfileId == requestedChildId.Value);
+                    convContext.ActiveChildProfileId = matched.ChildProfileId;
+                    convContext.ActiveChildName = matched.ChildName;
+                }
+
+                // Populate active child name if missing
+                if (convContext.ActiveChildProfileId.HasValue && string.IsNullOrWhiteSpace(convContext.ActiveChildName))
+                {
+                    convContext.ActiveChildName = linkedChildren
+                        .FirstOrDefault(c => c.ChildProfileId == convContext.ActiveChildProfileId.Value)?.ChildName;
+                }
             }
 
-            // Explicit requested child (e.g., from voice child selector) overrides if owned
-            if (requestedChildId.HasValue && authorizedIds.Contains(requestedChildId.Value))
-            {
-                var matched = linkedChildren.First(c => c.ChildProfileId == requestedChildId.Value);
-                convContext.ActiveChildProfileId = matched.ChildProfileId;
-                convContext.ActiveChildName = matched.ChildName;
-            }
+            var historyChildId = string.Equals(role, "Parent", StringComparison.OrdinalIgnoreCase)
+                ? (convContext.ActiveChildProfileId ?? (requestedChildId.HasValue && authorizedIds.Contains(requestedChildId.Value) ? requestedChildId : null))
+                : activeChildId;
 
-            // Populate active child name if missing
-            if (convContext.ActiveChildProfileId.HasValue && string.IsNullOrWhiteSpace(convContext.ActiveChildName))
-            {
-                convContext.ActiveChildName = linkedChildren
-                    .FirstOrDefault(c => c.ChildProfileId == convContext.ActiveChildProfileId.Value)?.ChildName;
-            }
-
-            convContext.RecentHistory = await LoadRecentHistoryAsync(userId, role, activeChildId, convContext.ConversationId, cancellationToken);
+            convContext.RecentHistory = convContext.IsEnded
+                ? []
+                : await LoadRecentHistoryAsync(userId, role, historyChildId, convContext.ConversationId, cancellationToken);
         }
 
-        var resolvedChildId = string.Equals(role, "Parent", StringComparison.OrdinalIgnoreCase)
-            ? (convContext?.ActiveChildProfileId ?? (requestedChildId.HasValue && authorizedIds.Contains(requestedChildId.Value) ? requestedChildId : null))
-            : activeChildId;
+        var resolvedChildId = convContext?.IsEnded == true
+            ? null
+            : string.Equals(role, "Parent", StringComparison.OrdinalIgnoreCase)
+                ? (convContext?.ActiveChildProfileId ?? (requestedChildId.HasValue && authorizedIds.Contains(requestedChildId.Value) ? requestedChildId : null))
+                : activeChildId;
 
         return new MindCareResolvedContextDto
         {
@@ -177,9 +346,8 @@ public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareC
         ConversationContextDto context,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(conversationId)) return;
-
-        var trimmedConvId = conversationId.Trim();
+        var trimmedConvId = NormalizeConversationId(conversationId);
+        if (string.IsNullOrWhiteSpace(userId) || trimmedConvId is null) return;
         var authorizedIds = string.Equals(role, "Parent", StringComparison.OrdinalIgnoreCase)
             ? await db.ChildProfiles.AsNoTracking().Where(c => c.ParentUserId == userId).Select(c => c.Id).ToListAsync(cancellationToken)
             : await db.ChildProfiles.AsNoTracking().Where(c => c.ChildUserId == userId).Select(c => c.Id).ToListAsync(cancellationToken);
@@ -199,8 +367,25 @@ public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareC
             ActiveChildName = context.ActiveChildName,
             LastCapabilityId = context.LastCapabilityId,
             LastRouteKey = context.LastRouteKey,
+            LastNavigatedRoute = context.LastNavigatedRoute,
+            NavigationConfirmedAtUtc = context.NavigationConfirmedAtUtc,
+            IsEnded = context.IsEnded,
             LastReport = context.LastReport,
-            PendingClarification = context.PendingClarification,
+            PendingClarification = context.PendingClarification is not null
+                ? new PendingClarificationContextDto
+                {
+                    TaskId = context.PendingClarification.TaskId,
+                    IntentType = context.PendingClarification.IntentType,
+                    Operation = context.PendingClarification.Operation,
+                    CapabilityId = context.PendingClarification.CapabilityId,
+                    Parameters = context.PendingClarification.Parameters,
+                    MissingInformation = context.PendingClarification.MissingInformation,
+                    Question = context.PendingClarification.Question,
+                    CreatedAtUtc = string.IsNullOrWhiteSpace(context.PendingClarification.CreatedAtUtc)
+                        ? DateTime.UtcNow.ToString("O")
+                        : context.PendingClarification.CreatedAtUtc
+                }
+                : null,
             PendingApprovalTaskId = context.PendingApprovalTaskId,
             RecentHistory = []
         };
@@ -249,25 +434,63 @@ public sealed class MindCareContextService(ApplicationDbContext db) : IMindCareC
     {
         if (string.IsNullOrWhiteSpace(userId)) return;
 
+        var normalizedConvId = NormalizeConversationId(conversationId);
         var query = db.WorkflowInstances.Where(w =>
             w.UserId == userId &&
-            w.WorkflowType == ContextWorkflowType &&
-            w.State == WorkflowStates.Running);
+            w.WorkflowType == ContextWorkflowType);
 
-        if (!string.IsNullOrWhiteSpace(conversationId))
+        if (normalizedConvId is not null)
         {
-            var wfId = BuildContextWorkflowId(userId, conversationId.Trim());
+            var wfId = BuildContextWorkflowId(userId, normalizedConvId);
             query = query.Where(w => w.WorkflowId == wfId);
+        }
+        else
+        {
+            query = query.Where(w => w.State == WorkflowStates.Running);
         }
 
         var items = await query.ToListAsync(cancellationToken);
+        var now = DateTime.UtcNow;
+
+        if (items.Count == 0 && normalizedConvId is not null)
+        {
+            // Persist a Completed tombstone so ended conversations without prior worker context cannot resurrect.
+            db.WorkflowInstances.Add(new WorkflowInstance
+            {
+                WorkflowId = BuildContextWorkflowId(userId, normalizedConvId),
+                UserId = userId,
+                Role = "Parent",
+                BuddyMode = VoiceModes.ParentBuddy,
+                SessionId = normalizedConvId.Length > 120 ? normalizedConvId[..120] : normalizedConvId,
+                WorkflowType = ContextWorkflowType,
+                State = WorkflowStates.Completed,
+                StepsJson = JsonSerializer.Serialize(new ConversationContextDto
+                {
+                    ConversationId = normalizedConvId,
+                    IsEnded = true
+                }, JsonOpts),
+                ExpiresAt = now.AddDays(30),
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+            await db.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
         if (items.Count == 0) return;
 
-        var now = DateTime.UtcNow;
         foreach (var item in items)
         {
             item.State = WorkflowStates.Completed;
             item.UpdatedAt = now;
+            if (!string.IsNullOrWhiteSpace(item.SessionId))
+            {
+                item.StepsJson = JsonSerializer.Serialize(new ConversationContextDto
+                {
+                    ConversationId = item.SessionId,
+                    IsEnded = true
+                }, JsonOpts);
+            }
         }
         await db.SaveChangesAsync(cancellationToken);
     }

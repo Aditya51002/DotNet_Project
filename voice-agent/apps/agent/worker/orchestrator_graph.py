@@ -295,6 +295,7 @@ def build_worker_orchestrator_graph(
                 "conversation_id": state.get("conversation_id"),
                 "voice_session_id": state.get("voice_session_id"),
                 "correlation_id": state["request_id"],
+                "execution_token": state.get("execution_token"),
                 "idempotency_key": f"{state['task_id']}:{sid}",
                 "confirmed_by_user": bool((state.get("approval_result") or {}).get("approved", False)),
                 "confirmation_token": (state.get("approval_result") or {}).get("approval_token"),

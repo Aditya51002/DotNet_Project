@@ -35,6 +35,7 @@ class MainAIAgent:
             "user_role": request.user_context.user_role,
             "child_profile_id": request.user_context.child_profile_id,
             "authorized_child_ids": list(request.user_context.authorized_child_ids),
+            "execution_token": request.user_context.execution_token,
             "conversation_id": request.conversation_id,
             "voice_session_id": request.voice_session_id,
             "input_text": request.input_text,

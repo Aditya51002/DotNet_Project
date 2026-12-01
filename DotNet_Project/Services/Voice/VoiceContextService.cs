@@ -145,52 +145,11 @@ public class VoiceContextService(
         {
             if (!session.ChildProfileId.HasValue) return new();
             var history = await chatService.GetHistoryAsync(session.ChildProfileId.Value, conversationId);
-            if (history.Messages.Count > 0)
-            {
-                return history.Messages.TakeLast(limit).ToList();
-            }
-
-            // Cross-session continuity: fall back to the most recent messages for this child
-            var recent = await db.ChatMessages
-                .AsNoTracking()
-                .Where(m => m.ChildProfileId == session.ChildProfileId.Value)
-                .OrderByDescending(m => m.CreatedAt)
-                .Take(Math.Min(limit, 6))
-                .Select(m => new ChatMessageDto
-                {
-                    Id = m.Id,
-                    Sender = m.Sender,
-                    Message = m.Message,
-                    ConversationId = m.ConversationId,
-                    CreatedAt = m.CreatedAt
-                })
-                .ToListAsync(cancellationToken);
-            recent.Reverse();
-            return recent;
+            return history.Messages.TakeLast(limit).ToList();
         }
 
         var parentHistory = await parentBuddyService.GetHistoryAsync(session.UserId, conversationId);
-        if (parentHistory.Messages.Count > 0)
-        {
-            return parentHistory.Messages.TakeLast(limit).ToList();
-        }
-
-        var recentParent = await db.ParentChatMessages
-            .AsNoTracking()
-            .Where(m => m.ParentUserId == session.UserId)
-            .OrderByDescending(m => m.CreatedAt)
-            .Take(Math.Min(limit, 6))
-            .Select(m => new ChatMessageDto
-            {
-                Id = m.Id,
-                Sender = m.Sender,
-                Message = m.Message,
-                ConversationId = m.ConversationId,
-                CreatedAt = m.CreatedAt
-            })
-            .ToListAsync(cancellationToken);
-        recentParent.Reverse();
-        return recentParent;
+        return parentHistory.Messages.TakeLast(limit).ToList();
     }
 
     public async Task<List<AIMemoryItemDto>> GetMemoriesAsync(

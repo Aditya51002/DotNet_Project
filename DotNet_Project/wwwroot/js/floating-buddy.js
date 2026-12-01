@@ -36,8 +36,35 @@ document.addEventListener('DOMContentLoaded', () => {
     const idKey = panel.dataset.storageKey || 'mindcare-buddy-conversation-id';
     const modeKey = panel.dataset.modeStorageKey || 'mindcare-buddy-mode';
     const userSenderKey = panel.dataset.userSender || 'child';
+    const userRole = panel.dataset.userRole || (userSenderKey === 'parent' ? 'Parent' : 'Child');
     const convPrefix = panel.dataset.convPrefix || 'conv';
     const voiceMode = panel.dataset.voiceMode || 'ChildBuddy';
+    const pendingNavKey = 'mindcare-pending-nav-confirm';
+
+    const CHILD_APPROVED_ROUTES = new Set([
+        '/Child/Index', '/Child/Journal', '/Child/Mood', '/Child/MoodCheckIn',
+        '/Child/Insights', '/Child/DailyInsights', '/Child/Relaxation',
+        '/Assessment/Index', '/Child/Buddy', '/Child/VoiceBuddy'
+    ]);
+    const PARENT_APPROVED_ROUTES = new Set([
+        '/Parent/Index', '/Parent/WeeklyInsights', '/Parent/DailyWellbeingSummary',
+        '/Parent/Report', '/Parent/History', '/Parent/Buddy', '/Parent/VoiceBuddy',
+        '/Parent/ChildDetails', '/Parent/DailyActivity'
+    ]);
+
+    const isApprovedNavRoute = (route) => {
+        if (!route || typeof route !== 'string') return false;
+        const trimmed = route.trim();
+        if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\') || trimmed.includes(':')) {
+            return false;
+        }
+        const path = trimmed.split('?')[0];
+        const allowed = userRole === 'Parent' ? PARENT_APPROVED_ROUTES : CHILD_APPROVED_ROUTES;
+        for (const candidate of allowed) {
+            if (candidate.toLowerCase() === path.toLowerCase()) return true;
+        }
+        return false;
+    };
 
     let historyLoaded = false;
     let activeMode = sessionStorage.getItem(modeKey) === 'voice' ? 'voice' : 'chat';
@@ -72,12 +99,56 @@ document.addEventListener('DOMContentLoaded', () => {
     let micStream = null;
     let isMuted = false;
     let sessionEndedNotified = false;
+    let isIntentionalNavigation = false;
     const seenSegments = new Set();
 
     const getCsrfToken = () => document.querySelector('input[name="__RequestVerificationToken"]')?.value || '';
 
+    const confirmPendingNavigation = async () => {
+        const raw = sessionStorage.getItem(pendingNavKey);
+        if (!raw) return;
+        try {
+            const pendingNav = JSON.parse(raw);
+            if (!pendingNav?.route || !isApprovedNavRoute(pendingNav.route)) {
+                sessionStorage.removeItem(pendingNavKey);
+                return;
+            }
+            const targetPath = pendingNav.route.split('?')[0].toLowerCase();
+            if (window.location.pathname.toLowerCase() !== targetPath) return;
+
+            const token = getCsrfToken();
+            const res = await fetch('/api/worker/buddy/confirm-navigation', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'RequestVerificationToken': token,
+                    'X-CSRF-TOKEN': token
+                },
+                body: JSON.stringify({
+                    conversationId: pendingNav.conversationId || sessionStorage.getItem(idKey),
+                    route: pendingNav.route,
+                    routeKey: pendingNav.routeKey || null,
+                    taskId: pendingNav.taskId || null,
+                    correlationId: pendingNav.correlationId || null,
+                    inputSource: pendingNav.inputSource || 'text'
+                })
+            });
+            sessionStorage.removeItem(pendingNavKey);
+            if (res.ok) {
+                const confirmedData = await res.json().catch(() => null);
+                if (confirmedData?.confirmationMessage && statusBanner) {
+                    statusBanner.textContent = confirmedData.confirmationMessage;
+                    statusBanner.classList.remove('d-none');
+                }
+            }
+        } catch {
+            sessionStorage.removeItem(pendingNavKey);
+        }
+    };
+
     const getConversationId = async () => {
         let id = sessionStorage.getItem(idKey);
+        if (id && id.toLowerCase() === 'default') id = null;
         if (!id) {
             try {
                 const activeRes = await fetch('/api/worker/buddy/active-conversation');
@@ -86,25 +157,20 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (activeData.hasActive && activeData.conversationId) {
                         id = activeData.conversationId;
                     }
+                } else {
+                    const res = await fetch(conversationsEndpoint);
+                    if (res.ok) {
+                        const list = await res.json();
+                        if (Array.isArray(list) && list.length > 0) {
+                            id = list[0].conversationId;
+                        }
+                    }
                 }
             } catch {
                 // fallback below
             }
         }
-        if (!id) {
-            try {
-                const res = await fetch(conversationsEndpoint);
-                if (res.ok) {
-                    const list = await res.json();
-                    if (Array.isArray(list) && list.length > 0) {
-                        id = list[0].conversationId;
-                    }
-                }
-            } catch {
-                // fallback
-            }
-        }
-        if (!id) {
+        if (!id || id.toLowerCase() === 'default') {
             id = crypto.randomUUID ? `${convPrefix}-${crypto.randomUUID()}` : `${convPrefix}-${Date.now()}`;
         }
         sessionStorage.setItem(idKey, id);
@@ -290,6 +356,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (sessionStorage.getItem(panelOpenKey) === 'true') {
         togglePanel(true);
     }
+    confirmPendingNavigation();
 
     trigger.addEventListener('click', () => togglePanel());
     closeBtn?.addEventListener('click', () => togglePanel(false));
@@ -371,7 +438,9 @@ document.addEventListener('DOMContentLoaded', () => {
             room.on(RoomEvent.Reconnected, () => setVoiceState(STATES.Listening, isMuted ? 'Listening (muted)' : undefined));
             room.on(RoomEvent.Disconnected, () => {
                 stopVoiceMedia();
-                notifyVoiceEnd('Interrupted', false);
+                if (!isIntentionalNavigation) {
+                    notifyVoiceEnd('Interrupted', false);
+                }
                 activeVoiceSession = null;
                 setVoiceState(STATES.Disconnected);
             });
@@ -386,26 +455,23 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             });
 
-            const APPROVED_NAV_PATHS = new Set([
-                '/Child/Index', '/Child/Journal', '/Child/Mood', '/Child/Insights', '/Child/Relaxation', '/Assessment/Index',
-                '/Parent/Index', '/Parent/WeeklyInsights', '/Parent/DailyWellbeingSummary', '/Parent/Report',
-                '/Parent/History', '/Parent/Buddy', '/Parent/ChildDetails', '/Parent/DailyActivity'
-            ]);
-
-            const isApprovedNavRoute = (route) => {
-                if (!route || typeof route !== 'string') return false;
-                const trimmed = route.trim();
-                if (trimmed.startsWith('//') || trimmed.includes('\\') || trimmed.includes(':')) return false;
-                const path = trimmed.split('?')[0];
-                return APPROVED_NAV_PATHS.has(path);
-            };
-
             room.on(RoomEvent.DataReceived, (payloadBytes, _participant, _kind, topic) => {
                 if (topic !== 'navigation') return;
                 try {
                     const msg = JSON.parse(new TextDecoder().decode(payloadBytes));
                     if (isApprovedNavRoute(msg?.route)) {
+                        const navConvId = msg.conversationId || sessionStorage.getItem(idKey) || activeVoiceSession?.conversationId;
+                        if (navConvId) sessionStorage.setItem(idKey, navConvId);
                         sessionStorage.setItem(panelOpenKey, 'true');
+                        sessionStorage.setItem(pendingNavKey, JSON.stringify({
+                            conversationId: navConvId || null,
+                            route: msg.route,
+                            routeKey: msg.routeKey || null,
+                            taskId: msg.taskId || null,
+                            correlationId: msg.correlationId || null,
+                            inputSource: 'voice'
+                        }));
+                        isIntentionalNavigation = true;
                         window.location.assign(msg.route);
                     }
                 } catch {
@@ -456,6 +522,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             sessionStorage.removeItem(idKey);
             sessionStorage.removeItem(`${idKey}-pending-task`);
+            sessionStorage.removeItem(pendingNavKey);
             if (res.ok) {
                 const data = await res.json();
                 if (data.nextConversationId) sessionStorage.setItem(idKey, data.nextConversationId);
@@ -463,6 +530,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch {
             sessionStorage.removeItem(idKey);
             sessionStorage.removeItem(`${idKey}-pending-task`);
+            sessionStorage.removeItem(pendingNavKey);
         }
         historyLoaded = false;
         if (messages) {
@@ -478,6 +546,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Release local mic/WebRTC on page navigation without terminating the logical conversation or VoiceSession.
     window.addEventListener('beforeunload', () => {
+        isIntentionalNavigation = true;
         stopVoiceMedia();
         if (room) {
             try { room.disconnect(); } catch {}
@@ -545,19 +614,18 @@ document.addEventListener('DOMContentLoaded', () => {
             const replyText = data.reply || data.clarificationQuestion || data.buddyReply?.message;
             if (replyText) appendMessage(replyText, 'bot');
 
-            const APPROVED_NAV_PATHS = new Set([
-                '/Child/Index', '/Child/Journal', '/Child/Mood', '/Child/Insights', '/Child/Relaxation', '/Assessment/Index',
-                '/Parent/Index', '/Parent/WeeklyInsights', '/Parent/DailyWellbeingSummary', '/Parent/Report',
-                '/Parent/History', '/Parent/Buddy', '/Parent/ChildDetails', '/Parent/DailyActivity'
-            ]);
-            const isApprovedNavRoute = (route) => {
-                if (!route || typeof route !== 'string') return false;
-                const trimmed = route.trim();
-                if (trimmed.startsWith('//') || trimmed.includes('\\') || trimmed.includes(':')) return false;
-                return APPROVED_NAV_PATHS.has(trimmed.split('?')[0]);
-            };
             if (isApprovedNavRoute(data.navigationRoute)) {
+                const navConvId = data.conversationId || convId || sessionStorage.getItem(idKey);
                 sessionStorage.setItem(panelOpenKey, 'true');
+                sessionStorage.setItem(pendingNavKey, JSON.stringify({
+                    conversationId: navConvId || null,
+                    route: data.navigationRoute,
+                    routeKey: data.navigationMetadata?.routeKey || null,
+                    taskId: data.taskId || null,
+                    correlationId: data.correlationId || null,
+                    inputSource: 'text'
+                }));
+                isIntentionalNavigation = true;
                 window.location.assign(data.navigationRoute);
             }
         };
@@ -657,10 +725,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                 }
 
-                if (res.ok) {
-                    handleWorkerResponse(await res.json(), convId);
+                const errOrOkData = await res.json().catch(() => null);
+                if (res.ok && errOrOkData) {
+                    handleWorkerResponse(errOrOkData, convId);
+                } else if (errOrOkData && (errOrOkData.reply || errOrOkData.clarificationQuestion)) {
+                    handleWorkerResponse(errOrOkData, convId);
                 } else {
-                    appendMessage("I'm here with you. Please try sending your message again.", 'bot');
+                    appendMessage("I couldn't process that request right now. Please try again in a moment.", 'bot');
                 }
             } catch {
                 appendMessage("I'm here with you. Please check your connection and try again.", 'bot');

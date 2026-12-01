@@ -32,20 +32,28 @@ public class WorkerBuddyController(
     IMindCareContextService contextService,
     IVoiceSessionService sessionService,
     IOptions<LiveKitOptions> liveKitOptions,
-    IConfiguration configuration) : ControllerBase
+    IConfiguration configuration,
+    IWorkerExecutionTokenService? executionTokenService = null,
+    ILogger<WorkerBuddyController>? logger = null) : ControllerBase
 {
     private static readonly HashSet<string> ChildAllowedNavRoutes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "/Child/Index", "/Child/Journal", "/Child/Mood", "/Child/Insights", "/Child/Relaxation", "/Assessment/Index"
+        "/Child/Index", "/Child/Journal", "/Child/Mood", "/Child/MoodCheckIn",
+        "/Child/Insights", "/Child/DailyInsights", "/Child/Relaxation",
+        "/Assessment/Index", "/Child/Buddy", "/Child/VoiceBuddy"
     };
 
     private static readonly HashSet<string> ParentAllowedNavRoutes = new(StringComparer.OrdinalIgnoreCase)
     {
         "/Parent/Index", "/Parent/WeeklyInsights", "/Parent/DailyWellbeingSummary",
-        "/Parent/Report", "/Parent/History", "/Parent/Buddy", "/Parent/ChildDetails", "/Parent/DailyActivity"
+        "/Parent/Report", "/Parent/History", "/Parent/Buddy", "/Parent/VoiceBuddy",
+        "/Parent/ChildDetails", "/Parent/DailyActivity"
     };
 
-    private static string? ValidateApprovedNavigationRoute(string? route, string role)
+    private static string? ValidateApprovedNavigationRoute(
+        string? route,
+        string role,
+        IReadOnlyCollection<int>? authorizedChildIds = null)
     {
         if (string.IsNullOrWhiteSpace(route)) return null;
         var trimmed = route.Trim();
@@ -55,7 +63,21 @@ public class WorkerBuddyController(
         var qIdx = trimmed.IndexOf('?');
         var path = qIdx >= 0 ? trimmed[..qIdx] : trimmed;
         var allowed = role == "Parent" ? ParentAllowedNavRoutes : ChildAllowedNavRoutes;
-        return allowed.Contains(path) ? trimmed : null;
+        if (!allowed.Contains(path)) return null;
+
+        if (qIdx >= 0 && authorizedChildIds is not null)
+        {
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(trimmed[qIdx..]);
+            if (query.TryGetValue("childId", out var childIdVal))
+            {
+                if (!int.TryParse(childIdVal.ToString(), out var parsedChildId) || !authorizedChildIds.Contains(parsedChildId))
+                {
+                    return null;
+                }
+            }
+        }
+
+        return trimmed;
     }
 
     private static readonly HashSet<string> BlockedUnsavedKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -69,71 +91,55 @@ public class WorkerBuddyController(
         var (userId, role, childProfileId, _) = await ResolveIdentityAsync(null, cancellationToken);
         if (string.IsNullOrEmpty(userId) || role is null) return Forbid();
 
-        var activeVoice = await db.VoiceSessions
-            .AsNoTracking()
-            .Where(s => s.UserId == userId && s.Status == "Active" && s.EndedAt == null)
-            .OrderByDescending(s => s.StartedAt)
-            .Select(s => new { s.SessionId, s.ConversationId, s.ChildProfileId })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        string? conversationId = activeVoice?.ConversationId;
-        var messages = new List<object>();
-
-        if (role == "Child" && childProfileId.HasValue)
-        {
-            if (string.IsNullOrWhiteSpace(conversationId))
-            {
-                conversationId = await db.ChatMessages
-                    .AsNoTracking()
-                    .Where(m => m.ChildProfileId == childProfileId.Value)
-                    .OrderByDescending(m => m.CreatedAt)
-                    .Select(m => m.ConversationId)
-                    .FirstOrDefaultAsync(cancellationToken);
-            }
-
-            if (!string.IsNullOrWhiteSpace(conversationId))
-            {
-                messages = await db.ChatMessages
-                    .AsNoTracking()
-                    .Where(m => m.ChildProfileId == childProfileId.Value && m.ConversationId == conversationId)
-                    .OrderBy(m => m.CreatedAt)
-                    .Select(m => (object)new { sender = m.Sender, message = m.Message, createdAt = m.CreatedAt })
-                    .ToListAsync(cancellationToken);
-            }
-        }
-        else if (role == "Parent")
-        {
-            if (string.IsNullOrWhiteSpace(conversationId))
-            {
-                conversationId = await db.ParentChatMessages
-                    .AsNoTracking()
-                    .Where(m => m.ParentUserId == userId)
-                    .OrderByDescending(m => m.CreatedAt)
-                    .Select(m => m.ConversationId)
-                    .FirstOrDefaultAsync(cancellationToken);
-            }
-
-            if (!string.IsNullOrWhiteSpace(conversationId))
-            {
-                messages = await db.ParentChatMessages
-                    .AsNoTracking()
-                    .Where(m => m.ParentUserId == userId && m.ConversationId == conversationId)
-                    .OrderBy(m => m.CreatedAt)
-                    .Select(m => (object)new { sender = m.Sender, message = m.Message, createdAt = m.CreatedAt })
-                    .ToListAsync(cancellationToken);
-            }
-        }
+        var conversationId = await contextService.ResolveActiveConversationIdAsync(
+            userId, role, null, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(conversationId))
         {
             return Ok(new { hasActive = false });
         }
 
+        var activeVoice = await db.VoiceSessions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.Status == "Active" && s.EndedAt == null && s.ConversationId == conversationId)
+            .OrderByDescending(s => s.StartedAt)
+            .Select(s => new { s.SessionId, s.ConversationId, s.ChildProfileId })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var resolved = await contextService.ResolveContextAsync(
+            userId, role, conversationId, activeVoice?.ChildProfileId, "active_conversation", cancellationToken);
+        if (resolved.ConversationContext?.IsEnded == true)
+        {
+            return Ok(new { hasActive = false });
+        }
+
+        var messages = new List<object>();
+        if (role == "Child" && childProfileId.HasValue)
+        {
+            messages = await db.ChatMessages
+                .AsNoTracking()
+                .Where(m => m.ChildProfileId == childProfileId.Value && m.ConversationId == conversationId)
+                .OrderBy(m => m.CreatedAt)
+                .Select(m => (object)new { sender = m.Sender, message = m.Message, createdAt = m.CreatedAt })
+                .ToListAsync(cancellationToken);
+        }
+        else if (role == "Parent")
+        {
+            messages = await db.ParentChatMessages
+                .AsNoTracking()
+                .Where(m => m.ParentUserId == userId && m.ConversationId == conversationId)
+                .OrderBy(m => m.CreatedAt)
+                .Select(m => (object)new { sender = m.Sender, message = m.Message, createdAt = m.CreatedAt })
+                .ToListAsync(cancellationToken);
+        }
+
         return Ok(new
         {
             hasActive = true,
             conversationId,
-            childProfileId = activeVoice?.ChildProfileId ?? childProfileId,
+            childProfileId = resolved.ChildProfileId ?? activeVoice?.ChildProfileId ?? childProfileId,
+            activeChildName = resolved.ConversationContext?.ActiveChildName,
+            lastNavigatedRoute = resolved.ConversationContext?.LastNavigatedRoute,
             activeVoiceSessionId = activeVoice?.SessionId,
             messages
         });
@@ -222,58 +228,253 @@ public class WorkerBuddyController(
         var (userId, role, childProfileId, authorizedChildIds) = await ResolveIdentityAsync(request.ChildProfileId, cancellationToken);
         if (string.IsNullOrEmpty(userId) || role is null) return Forbid();
 
-        var convId = string.IsNullOrWhiteSpace(request.ConversationId)
-            ? $"{(role == "Parent" ? "pconv" : "conv")}-{Guid.NewGuid():N}"
-            : request.ConversationId.Trim();
+        var trimmedMsg = request.Message.Trim();
+        var prefix = role == "Parent" ? "pconv" : "conv";
+        var requestedConvId = !string.IsNullOrWhiteSpace(request.ConversationId) &&
+                              !string.Equals(request.ConversationId.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+            ? request.ConversationId.Trim()
+            : null;
 
-        var sanitizedContext = SanitizePageContext(request.PageContext, role);
+        var resolvedConvId = await contextService.ResolveActiveConversationIdAsync(
+            userId, role, requestedConvId, cancellationToken);
+        var convId = resolvedConvId ?? $"{prefix}-{Guid.NewGuid():N}";
+
         var resolved = await contextService.ResolveContextAsync(
             userId, role, convId, request.ChildProfileId, "asp_net_identity", cancellationToken);
 
-        var (available, workerRes) = await workerClient.TurnWithContextAsync(
-            userId, role, resolved.ChildProfileId ?? childProfileId, resolved.AuthorizedChildIds,
-            convId, request.Message.Trim(), sanitizedContext, resolved, cancellationToken);
-
-        if (available && workerRes is not null && workerRes.HandledByWorker)
+        // If the logical conversation was already ended, isolate into a brand-new conversation identity.
+        if (resolved.ConversationContext?.IsEnded == true)
         {
-            workerRes.ConversationId = convId;
-            workerRes.NavigationRoute = ValidateApprovedNavigationRoute(workerRes.NavigationRoute, role);
-            if (workerRes.UpdatedContext is not null)
-            {
-                await contextService.SaveConversationContextAsync(userId, role, convId, workerRes.UpdatedContext, cancellationToken);
-            }
-            await PersistConversationTurnAsync(role, userId, resolved.ChildProfileId ?? childProfileId, convId, request.Message.Trim(), workerRes.Reply, cancellationToken);
-            return Ok(workerRes);
+            convId = $"{prefix}-{Guid.NewGuid():N}";
+            resolved = await contextService.ResolveContextAsync(
+                userId, role, convId, request.ChildProfileId, "asp_net_identity", cancellationToken);
         }
 
-        // Conversational fallback via existing ChatService / ParentBuddyService
+        var correlationId = $"corr-{Guid.NewGuid():N}"[..16];
+        var effectiveChildId = resolved.ChildProfileId ?? childProfileId;
+        var executionToken = executionTokenService?.IssueToken(
+            userId, role, convId, effectiveChildId, resolved.AuthorizedChildIds);
+
+        var sanitizedContext = SanitizePageContext(request.PageContext, role);
+        var (available, workerRes) = await workerClient.TurnWithContextAsync(
+            userId, role, effectiveChildId, resolved.AuthorizedChildIds,
+            convId, trimmedMsg, sanitizedContext, resolved, executionToken, correlationId, cancellationToken);
+
+        if (available && workerRes is not null)
+        {
+            workerRes.ConversationId = convId;
+            workerRes.CorrelationId = string.IsNullOrWhiteSpace(workerRes.CorrelationId) ? correlationId : workerRes.CorrelationId;
+            workerRes.NavigationRoute = ValidateApprovedNavigationRoute(workerRes.NavigationRoute, role, resolved.AuthorizedChildIds);
+            if (workerRes.NavigationMetadata is not null)
+            {
+                var validatedMetaRoute = ValidateApprovedNavigationRoute(workerRes.NavigationMetadata.Route, role, resolved.AuthorizedChildIds);
+                if (validatedMetaRoute is null)
+                {
+                    workerRes.NavigationMetadata = null;
+                }
+                else
+                {
+                    workerRes.NavigationMetadata.Route = validatedMetaRoute;
+                }
+            }
+
+            if (workerRes.HandledByWorker)
+            {
+                if (workerRes.UpdatedContext is not null)
+                {
+                    workerRes.UpdatedContext.ConversationId = convId;
+                    await contextService.SaveConversationContextAsync(userId, role, convId, workerRes.UpdatedContext, cancellationToken);
+                }
+
+                await PersistConversationTurnAsync(role, userId, effectiveChildId, convId, trimmedMsg, workerRes.Reply, cancellationToken);
+                LogTurnDiagnostics(correlationId, convId, "text", role, workerRes.UpdatedContext?.ActiveChildProfileId ?? effectiveChildId, workerRes);
+                return Ok(workerRes);
+            }
+
+            // Do not silently fall back to legacy chat when an application-specific or unsupported request reached the worker
+            var reportedCategory = !string.IsNullOrWhiteSpace(workerRes.RoutingCategory) &&
+                                   !string.Equals(workerRes.RoutingCategory, WorkerRoutingCategories.OrdinaryConversation, StringComparison.OrdinalIgnoreCase)
+                ? workerRes.RoutingCategory
+                : WorkerRequestRouter.ClassifyFallbackCategory(trimmedMsg, role, resolved.ConversationContext);
+
+            if (string.Equals(reportedCategory, WorkerRoutingCategories.ApplicationSpecific, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(reportedCategory, WorkerRoutingCategories.Unsupported, StringComparison.OrdinalIgnoreCase))
+            {
+                var appFailure = new WorkerBuddyTurnResponse
+                {
+                    ConversationId = convId,
+                    TaskId = string.IsNullOrWhiteSpace(workerRes.TaskId) ? $"err-{Guid.NewGuid():N}"[..12] : workerRes.TaskId,
+                    TaskStatus = "failed",
+                    HandledByWorker = true,
+                    RoutingCategory = reportedCategory,
+                    RoutingStatus = WorkerRoutingStatuses.ExecutionFailed,
+                    CorrelationId = correlationId,
+                    Errors = workerRes.Errors.Count > 0 ? workerRes.Errors : ["WORKER_EXECUTION_FAILED"],
+                    Reply = !string.IsNullOrWhiteSpace(workerRes.Reply)
+                        ? workerRes.Reply
+                        : "I couldn't complete that MindCare data request right now. Please try again shortly."
+                };
+                LogTurnDiagnostics(correlationId, convId, "text", role, effectiveChildId, appFailure);
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, appFailure);
+            }
+        }
+        else
+        {
+            var fallbackCategory = WorkerRequestRouter.ClassifyFallbackCategory(trimmedMsg, role, resolved.ConversationContext);
+            if (string.Equals(fallbackCategory, WorkerRoutingCategories.ApplicationSpecific, StringComparison.OrdinalIgnoreCase))
+            {
+                var unavailableRes = new WorkerBuddyTurnResponse
+                {
+                    ConversationId = convId,
+                    TaskId = $"unavail-{Guid.NewGuid():N}"[..14],
+                    TaskStatus = "failed",
+                    HandledByWorker = true,
+                    RoutingCategory = WorkerRoutingCategories.ApplicationSpecific,
+                    RoutingStatus = WorkerRoutingStatuses.WorkerUnavailable,
+                    CorrelationId = correlationId,
+                    Errors = ["WORKER_UNAVAILABLE"],
+                    Reply = "I can't retrieve MindCare reports, assessment history, mood data, or perform page navigation right now because the MindCare assistant worker service is unavailable. Please try again in a moment."
+                };
+                LogTurnDiagnostics(correlationId, convId, "text", role, effectiveChildId, unavailableRes);
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, unavailableRes);
+            }
+        }
+
+        // Ordinary supportive conversation & legacy safeguarding path
         if (role == "Child" && childProfileId.HasValue)
         {
-            var chatRes = await chatService.SendMessageAsync(childProfileId.Value, request.Message.Trim(), convId);
-            return Ok(new WorkerBuddyTurnResponse
+            var chatRes = await chatService.SendMessageAsync(childProfileId.Value, trimmedMsg, convId);
+            var childFallback = new WorkerBuddyTurnResponse
             {
                 ConversationId = chatRes.ConversationId,
                 TaskId = $"chat-{Guid.NewGuid():N}"[..13],
                 TaskStatus = "completed",
                 HandledByWorker = false,
+                RoutingCategory = workerRes?.RoutingCategory ?? WorkerRoutingCategories.OrdinaryConversation,
+                RoutingStatus = WorkerRoutingStatuses.OrdinaryChat,
+                CorrelationId = correlationId,
                 Reply = chatRes.BuddyReply?.Message ?? string.Empty
-            });
+            };
+            LogTurnDiagnostics(correlationId, chatRes.ConversationId, "text", role, childProfileId, childFallback);
+            return Ok(childFallback);
         }
 
         if (role == "Parent")
         {
-            var parentRes = await parentBuddyService.SendMessageAsync(userId, request.Message.Trim(), convId, resolved.ChildProfileId ?? childProfileId);
-            return Ok(new WorkerBuddyTurnResponse
+            var parentRes = await parentBuddyService.SendMessageAsync(userId, trimmedMsg, convId, effectiveChildId);
+            var parentFallback = new WorkerBuddyTurnResponse
             {
                 ConversationId = parentRes.ConversationId,
                 TaskId = $"chat-{Guid.NewGuid():N}"[..13],
                 TaskStatus = "completed",
                 HandledByWorker = false,
+                RoutingCategory = workerRes?.RoutingCategory ?? WorkerRoutingCategories.OrdinaryConversation,
+                RoutingStatus = WorkerRoutingStatuses.OrdinaryChat,
+                CorrelationId = correlationId,
                 Reply = parentRes.BuddyReply?.Message ?? string.Empty
-            });
+            };
+            LogTurnDiagnostics(correlationId, parentRes.ConversationId, "text", role, effectiveChildId, parentFallback);
+            return Ok(parentFallback);
         }
 
         return Forbid();
+    }
+
+    [HttpPost("confirm-navigation")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> ConfirmNavigation(
+        [FromBody] WorkerNavigationConfirmRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.Route))
+        {
+            return BadRequest(ApiErrorResponse.WithError("Route is required."));
+        }
+
+        var (userId, role, defaultChildId, authorizedChildIds) = await ResolveIdentityAsync(null, cancellationToken);
+        if (string.IsNullOrEmpty(userId) || role is null) return Forbid();
+
+        var validatedRoute = ValidateApprovedNavigationRoute(request.Route, role, authorizedChildIds);
+        if (validatedRoute is null)
+        {
+            logger?.LogWarning(
+                "WorkerNavigationRejected Role={Role} Route={Route} CorrelationId={CorrelationId}",
+                role, request.Route, request.CorrelationId);
+            return BadRequest(ApiErrorResponse.WithError("Navigation target is not approved for this role or child."));
+        }
+
+        var convId = await contextService.ResolveActiveConversationIdAsync(
+            userId, role, request.ConversationId, cancellationToken);
+
+        int? resolvedChildId = defaultChildId;
+        var qIdx = validatedRoute.IndexOf('?');
+        if (qIdx >= 0)
+        {
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(validatedRoute[qIdx..]);
+            if (query.TryGetValue("childId", out var childIdVal) && int.TryParse(childIdVal.ToString(), out var qChildId))
+            {
+                resolvedChildId = qChildId;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(convId))
+        {
+            var resolved = await contextService.ResolveContextAsync(
+                userId, role, convId, resolvedChildId, "navigation_confirm", cancellationToken);
+            if (resolved.ConversationContext is not null && !resolved.ConversationContext.IsEnded)
+            {
+                resolved.ConversationContext.LastNavigatedRoute = validatedRoute;
+                resolved.ConversationContext.LastRouteKey = request.RouteKey ?? resolved.ConversationContext.LastRouteKey;
+                resolved.ConversationContext.NavigationConfirmedAtUtc = DateTime.UtcNow.ToString("O");
+                await contextService.SaveConversationContextAsync(
+                    userId, role, convId, resolved.ConversationContext, cancellationToken);
+            }
+        }
+
+        logger?.LogInformation(
+            "WorkerNavigationConfirmed CorrelationId={CorrelationId} ConversationId={ConversationId} Role={Role} ChildProfileId={ChildProfileId} Route={Route} RouteKey={RouteKey}",
+            request.CorrelationId, convId, role, resolvedChildId, validatedRoute, request.RouteKey);
+
+        return Ok(new
+        {
+            confirmed = true,
+            conversationId = convId,
+            route = validatedRoute,
+            routeKey = request.RouteKey,
+            childProfileId = resolvedChildId,
+            confirmationMessage = $"Navigated to {validatedRoute}."
+        });
+    }
+
+    private void LogTurnDiagnostics(
+        string correlationId,
+        string conversationId,
+        string inputSource,
+        string role,
+        int? childProfileId,
+        WorkerBuddyTurnResponse response)
+    {
+        var caps = response.EvidenceUsed.Count > 0
+            ? string.Join(",", response.EvidenceUsed.Select(e => e.CapabilityId))
+            : "none";
+        var states = response.EvidenceUsed.Count > 0
+            ? string.Join(",", response.EvidenceUsed.Select(e => e.ResultState))
+            : "none";
+
+        logger?.LogInformation(
+            "WorkerBuddyTurn CorrelationId={CorrelationId} RequestId={RequestId} ConversationId={ConversationId} Source={InputSource} Role={Role} ChildProfileId={ChildProfileId} RoutingCategory={RoutingCategory} RoutingStatus={RoutingStatus} TaskStatus={TaskStatus} Capabilities={Capabilities} ResultStates={ResultStates} NavigationRoute={NavigationRoute}",
+            correlationId,
+            response.TaskId,
+            conversationId,
+            inputSource,
+            role,
+            childProfileId,
+            response.RoutingCategory,
+            response.RoutingStatus,
+            response.TaskStatus,
+            caps,
+            states,
+            response.NavigationRoute);
     }
 
     [HttpPost("resume-info")]
@@ -531,6 +732,37 @@ public class WorkerBuddyController(
 
             if (string.IsNullOrWhiteSpace(sessionId))
             {
+                if (Request.Headers.TryGetValue("X-MindCare-Execution-Token", out var execToken) &&
+                    executionTokenService is not null)
+                {
+                    var grant = executionTokenService.ValidateToken(execToken.ToString());
+                    if (grant is null)
+                    {
+                        return (null, null, null, null, null, Unauthorized(ApiErrorResponse.WithError("Invalid or expired worker execution token.")));
+                    }
+
+                    var grantUser = await userManager.FindByIdAsync(grant.UserId);
+                    if (grantUser is null)
+                    {
+                        return (null, null, null, null, null, Unauthorized());
+                    }
+
+                    var grantRoles = await userManager.GetRolesAsync(grantUser);
+                    var grantRole = grantRoles.Contains("Parent", StringComparer.OrdinalIgnoreCase)
+                        ? "Parent"
+                        : grantRoles.Contains("Child", StringComparer.OrdinalIgnoreCase)
+                            ? "Child"
+                            : null;
+                    if (grantRole is null) return (null, null, null, null, null, Forbid());
+
+                    var resolvedConvId = !string.IsNullOrWhiteSpace(conversationId) &&
+                                         !string.Equals(conversationId.Trim(), "default", StringComparison.OrdinalIgnoreCase)
+                        ? conversationId.Trim()
+                        : grant.ConversationId;
+
+                    return (grant.UserId, grantRole, "execution_token", resolvedConvId, childProfileId ?? grant.ChildProfileId, null);
+                }
+
                 return (null, null, null, null, null, BadRequest(ApiErrorResponse.WithError("sessionId is required for service context calls.")));
             }
 

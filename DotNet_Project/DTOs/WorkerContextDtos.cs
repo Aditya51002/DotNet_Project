@@ -22,11 +22,20 @@ public sealed class LastReportContextDto
     [JsonPropertyName("resource_id")]
     public int? ResourceId { get; set; }
 
+    [JsonPropertyName("report_id")]
+    public int? ReportId { get; set; }
+
     [JsonPropertyName("child_profile_id")]
     public int ChildProfileId { get; set; }
 
     [JsonPropertyName("child_name")]
     public string ChildName { get; set; } = string.Empty;
+
+    [JsonPropertyName("result_state")]
+    public string ResultState { get; set; } = "Success";
+
+    [JsonPropertyName("source")]
+    public string? Source { get; set; }
 
     [JsonPropertyName("period_start")]
     public string? PeriodStart { get; set; }
@@ -69,6 +78,9 @@ public sealed class PendingClarificationContextDto
 
     [JsonPropertyName("question")]
     public string Question { get; set; } = string.Empty;
+
+    [JsonPropertyName("created_at_utc")]
+    public string? CreatedAtUtc { get; set; }
 }
 
 public sealed class ConversationTurnHistoryDto
@@ -97,6 +109,12 @@ public sealed class ConversationContextDto
     [JsonPropertyName("last_route_key")]
     public string? LastRouteKey { get; set; }
 
+    [JsonPropertyName("last_navigated_route")]
+    public string? LastNavigatedRoute { get; set; }
+
+    [JsonPropertyName("navigation_confirmed_at_utc")]
+    public string? NavigationConfirmedAtUtc { get; set; }
+
     [JsonPropertyName("last_report")]
     public LastReportContextDto? LastReport { get; set; }
 
@@ -105,6 +123,9 @@ public sealed class ConversationContextDto
 
     [JsonPropertyName("pending_approval_task_id")]
     public string? PendingApprovalTaskId { get; set; }
+
+    [JsonPropertyName("is_ended")]
+    public bool IsEnded { get; set; }
 
     [JsonPropertyName("recent_history")]
     public List<ConversationTurnHistoryDto> RecentHistory { get; set; } = new();

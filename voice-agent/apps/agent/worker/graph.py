@@ -120,14 +120,31 @@ def build_main_agent_graph(
             user_role=state["user_role"],  # type: ignore[arg-type]
             child_profile_id=state.get("child_profile_id"),
             authorized_child_ids=list(state.get("authorized_child_ids") or []),
+            execution_token=state.get("execution_token"),
         )
         intent = IntentResult.model_validate(state["intent"])
         try:
-            specs = await cap_client.discover_capabilities(
-                user_context=user_ctx,
-                intent=intent,
-                page_context=state.get("page_context"),
-            )
+            voice_sid = state.get("voice_session_id")
+            if voice_sid:
+                try:
+                    specs = await cap_client.discover_capabilities(
+                        user_context=user_ctx,
+                        intent=intent,
+                        page_context=state.get("page_context"),
+                        session_id=voice_sid,  # type: ignore[call-arg]
+                    )
+                except TypeError:
+                    specs = await cap_client.discover_capabilities(
+                        user_context=user_ctx,
+                        intent=intent,
+                        page_context=state.get("page_context"),
+                    )
+            else:
+                specs = await cap_client.discover_capabilities(
+                    user_context=user_ctx,
+                    intent=intent,
+                    page_context=state.get("page_context"),
+                )
             return {"discovered_capabilities": [s.model_dump(mode="json") for s in specs]}
         except CapabilityRegistryUnavailableError as exc:
             errors = list(state.get("errors") or []) + [str(exc)]

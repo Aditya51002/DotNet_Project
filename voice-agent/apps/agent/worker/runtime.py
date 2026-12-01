@@ -1,7 +1,10 @@
 """Unified H1 + H2 runtime service shared by Text (HTTP) and Voice (MindCareAssistant)."""
 
+import logging
 import os
 import re
+import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -10,6 +13,12 @@ from apps.agent import safety
 from apps.agent.worker.agent import MainAIAgent
 from apps.agent.worker.capability_client import CapabilityClient, HttpCapabilityClient
 from apps.agent.worker.capability_executor import CapabilityExecutor, HttpCapabilityExecutor
+from apps.agent.worker.evidence import (
+    EvidenceResponseGenerator,
+    build_evidence_from_last_report,
+    build_evidence_records,
+    deterministic_evidence_response,
+)
 from apps.agent.worker.orchestrator import WorkerOrchestrator
 from apps.agent.worker.orchestrator_schemas import (
     ApprovalDecision,
@@ -22,23 +31,34 @@ from apps.agent.worker.orchestrator_schemas import (
 from apps.agent.worker.schemas import (
     AuthenticatedUserContext,
     ConversationContextModel,
+    EvidenceRecord,
     ExecutionPlan,
+    IntentResult,
+    IntentType,
     LastReportContext,
     LinkedChildContext,
     MainAgentRequest,
+    NavigationMetadata,
     PendingClarificationContext,
     PlanStep,
+    RoutingCategory,
+    RoutingStatus,
     TaskStatus,
 )
 from apps.agent.worker.workflow_persistence import HttpWorkflowStateStore, WorkflowStateStore
 
+logger = logging.getLogger("mindcare-worker-runtime")
 
 _APPROVED_NAV_ROUTES: frozenset[str] = frozenset({
     "/Child/Index",
     "/Child/Journal",
     "/Child/Mood",
+    "/Child/MoodCheckIn",
     "/Child/Insights",
+    "/Child/DailyInsights",
     "/Child/Relaxation",
+    "/Child/Buddy",
+    "/Child/VoiceBuddy",
     "/Assessment/Index",
     "/Parent/Index",
     "/Parent/WeeklyInsights",
@@ -46,6 +66,7 @@ _APPROVED_NAV_ROUTES: frozenset[str] = frozenset({
     "/Parent/Report",
     "/Parent/History",
     "/Parent/Buddy",
+    "/Parent/VoiceBuddy",
     "/Parent/ChildDetails",
     "/Parent/DailyActivity",
 })
@@ -56,6 +77,9 @@ class WorkerTurnResponse(BaseModel):
     task_id: str
     task_status: str
     handled_by_worker: bool = False
+    routing_category: RoutingCategory = RoutingCategory.ORDINARY_CONVERSATION
+    routing_status: RoutingStatus = RoutingStatus.ORDINARY_CHAT
+    correlation_id: str | None = None
     requires_information: bool = False
     missing_information: list[str] = Field(default_factory=list)
     clarification_question: str | None = None
@@ -64,6 +88,8 @@ class WorkerTurnResponse(BaseModel):
     progress_events: list[ProgressEvent] = Field(default_factory=list)
     step_results: dict[str, CapabilityExecutionResult] = Field(default_factory=dict)
     navigation_route: str | None = None
+    navigation_metadata: NavigationMetadata | None = None
+    evidence_used: list[EvidenceRecord] = Field(default_factory=list)
     final_response: str = ""
     errors: list[str] = Field(default_factory=list)
     updated_context: ConversationContextModel | None = None
@@ -101,12 +127,76 @@ _NON_NAME_WORDS: frozenset[str] = frozenset({
     "mood", "assessment", "history", "page", "today", "yesterday", "me", "us",
 })
 
+_APP_REQUEST_RE = re.compile(
+    r"\b(weekly\s+insights?|weekly\s+reports?|daily\s+summar(?:y|ies)|daily\s+wellbeing|daily\s+reports?|"
+    r"latest\s+reports?|wellbeing\s+reports?|assessment\s+history|assessments?|mood\s+trends?|"
+    r"most\s+common\s+mood|common\s+mood|how\s+many\s+mood|check-?ins?|linked\s+children|"
+    r"my\s+children|child\s+summary|take\s+me\s+to|navigate\s+to|"
+    r"open\s+(?:the\s+|that\s+)?(?:page|report|dashboard|insights|summary|journal|mood|relaxation|assessment|history)|"
+    r"record\s+(?:my\s+)?mood|log\s+(?:my\s+)?mood|start\s+(?:a\s+)?(?:breathing|grounding|affirmation|assessment)|"
+    r"save\s+(?:my\s+)?journal|write\s+in\s+my\s+journal|journal\s+history|journal\s+entries)\b",
+    re.IGNORECASE,
+)
+
+_REPORT_FOLLOWUP_RE = re.compile(
+    r"\b(common\s+mood|most\s+mood|predominant\s+mood|how\s+many\s+mood|mood\s+check-?ins?|"
+    r"changed\s+compared|previous\s+week|last\s+week|important\s+findings?|observations?|"
+    r"tell\s+me\s+more\s+about|about\s+(?:his|her|the)\s+report|what\s+is\s+in\s+(?:the\s+)?report|"
+    r"what\s+should\s+i\s+discuss|discuss\s+with\s+(?:him|her)|areas\s+for\s+support|recommendations?)\b",
+    re.IGNORECASE,
+)
+
 
 def _is_approved_nav_route(route: str | None) -> bool:
     if not isinstance(route, str) or not route.strip():
         return False
     path = route.strip().split("?", 1)[0]
     return path in _APPROVED_NAV_ROUTES
+
+
+def _is_application_specific_text(text: str, conv_ctx: ConversationContextModel | None = None) -> bool:
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    if _APP_REQUEST_RE.search(clean):
+        return True
+    if conv_ctx is not None and conv_ctx.last_report is not None and _REPORT_FOLLOWUP_RE.search(clean):
+        return True
+    return False
+
+
+def _is_report_followup_question(
+    text: str,
+    intent: IntentResult | None,
+    conv_ctx: ConversationContextModel,
+) -> bool:
+    if conv_ctx.last_report is None:
+        return False
+    if intent is not None and intent.operation == "report_followup":
+        return True
+    return bool(_REPORT_FOLLOWUP_RE.search(text or ""))
+
+
+def _extract_nav_metadata(
+    res: TaskExecutionResult,
+    conversation_id: str,
+    correlation_id: str,
+) -> tuple[str | None, NavigationMetadata | None]:
+    for step_res in res.step_results.values():
+        if step_res.success and isinstance(step_res.result_data, dict):
+            route = step_res.result_data.get("route")
+            if isinstance(route, str) and _is_approved_nav_route(route):
+                child_id = step_res.result_data.get("childProfileId")
+                return route, NavigationMetadata(
+                    route=route,
+                    route_key=str(step_res.result_data.get("page") or "") or None,
+                    child_profile_id=child_id if isinstance(child_id, int) else None,
+                    task_id=res.task_id,
+                    conversation_id=conversation_id,
+                    correlation_id=correlation_id,
+                    requires_confirmation=True,
+                )
+    return None, None
 
 
 class WorkerRuntimeService:
@@ -120,6 +210,7 @@ class WorkerRuntimeService:
         main_agent: MainAIAgent | None = None,
         base_url: str | None = None,
         service_token: str | None = None,
+        evidence_generator: EvidenceResponseGenerator | None = None,
     ) -> None:
         resolved_url = base_url or os.getenv("MINDCARE_API_BASE_URL", "http://localhost:5000")
         resolved_tok = service_token if service_token is not None else os.getenv("MINDCARE_SERVICE_TOKEN", "")
@@ -131,19 +222,38 @@ class WorkerRuntimeService:
             executor=self._executor,
             state_store=self._state_store,
         )
+        self._evidence_generator = evidence_generator or EvidenceResponseGenerator()
         self._conv_context: dict[str, ConversationContextModel] = {}
 
-    def _get_conv_context(self, request: MainAgentRequest) -> tuple[str, ConversationContextModel]:
-        conv_id = request.conversation_id or "default"
+    def _resolve_authoritative_conv_id(self, request: MainAgentRequest) -> str:
+        candidates = [
+            request.conversation_id,
+            request.user_context.conversation_context.conversation_id
+            if request.user_context.conversation_context
+            else None,
+        ]
+        for raw in candidates:
+            trimmed = (raw or "").strip()
+            if trimmed and trimmed.lower() != "default":
+                return trimmed
+        # Never fall back to literal "default"; scope to request/user identity if caller omitted it.
+        if request.voice_session_id and request.voice_session_id.strip():
+            return f"vconv-{request.voice_session_id.strip()[:24]}"
+        return f"uconv-{request.user_context.user_id[:24]}-{request.request_id[:10]}"
+
+    def _get_conv_context(self, request: MainAgentRequest) -> tuple[str, str, ConversationContextModel]:
+        conv_id = self._resolve_authoritative_conv_id(request)
         conv_key = f"{request.user_context.user_id}:{conv_id}"
         durable = request.user_context.conversation_context
         cached = self._conv_context.get(conv_key)
         if durable is not None:
+            if durable.is_ended:
+                ctx = ConversationContextModel(conversation_id=conv_id, is_ended=True)
+                self._conv_context[conv_key] = ctx
+                return conv_key, conv_id, ctx
             ctx = durable.model_copy(deep=True)
-            if not ctx.conversation_id:
-                ctx.conversation_id = conv_id
-            # Merge any in-memory fields if durable was empty on a field
-            if cached is not None:
+            ctx.conversation_id = conv_id
+            if cached is not None and not cached.is_ended:
                 if ctx.active_child_profile_id is None and cached.active_child_profile_id is not None:
                     ctx.active_child_profile_id = cached.active_child_profile_id
                     ctx.active_child_name = cached.active_child_name
@@ -155,6 +265,7 @@ class WorkerRuntimeService:
                     ctx.pending_clarification = cached.pending_clarification
         elif cached is not None:
             ctx = cached.model_copy(deep=True)
+            ctx.conversation_id = conv_id
         else:
             ctx = ConversationContextModel(conversation_id=conv_id)
 
@@ -165,7 +276,7 @@ class WorkerRuntimeService:
                 ctx.last_report = None
 
         self._conv_context[conv_key] = ctx
-        return conv_key, ctx
+        return conv_key, conv_id, ctx
 
     @staticmethod
     def _match_linked_child(text: str, linked: list[LinkedChildContext]) -> tuple[list[LinkedChildContext], str | None]:
@@ -193,7 +304,6 @@ class WorkerRuntimeService:
         if matches:
             return matches, None
 
-        # Detect if parent explicitly named an unknown child (e.g. "of Aarav" / "for Aarav")
         m = re.search(r"\b(?:of|for)\s+([A-Z][a-z]{1,30})\b", clean)
         if m:
             candidate = m.group(1)
@@ -215,14 +325,12 @@ class WorkerRuntimeService:
         linked = list(user_ctx.linked_children or [])
         lower = (input_text or "").lower()
 
-        # Handle "the other child" / "other child"
         if re.search(r"\b(the\s+)?other\s+child\b", lower) and len(linked) >= 2:
             others = [c for c in linked if c.child_profile_id != conv_ctx.active_child_profile_id]
             if others:
                 chosen = others[0]
                 return chosen.child_profile_id, chosen.child_name, None
 
-        # Check explicit childName parameter or input_text against linked children
         search_text = f"{param_child_name or ''} {input_text}".strip()
         matches, unknown_name = self._match_linked_child(search_text, linked)
 
@@ -234,7 +342,6 @@ class WorkerRuntimeService:
         if unknown_name:
             return None, None, f"I couldn't find a child named {unknown_name} among your linked MindCare accounts."
 
-        # If no linked_children list was supplied, fall back to authorized child_profile_id if valid
         if not linked:
             if user_ctx.child_profile_id and (
                 not user_ctx.authorized_child_ids or user_ctx.child_profile_id in user_ctx.authorized_child_ids
@@ -242,7 +349,6 @@ class WorkerRuntimeService:
                 return user_ctx.child_profile_id, conv_ctx.active_child_name, None
             return None, None, None
 
-        # Reuse active child in conversation
         if conv_ctx.active_child_profile_id is not None:
             matched_active = next(
                 (c for c in linked if c.child_profile_id == conv_ctx.active_child_profile_id), None
@@ -250,25 +356,88 @@ class WorkerRuntimeService:
             if matched_active is not None:
                 return matched_active.child_profile_id, matched_active.child_name, None
 
-        # Auto-select sole linked child
         if len(linked) == 1:
             return linked[0].child_profile_id, linked[0].child_name, None
 
         return None, None, None
 
+    async def _finalize_orchestrator_turn(
+        self,
+        request: MainAgentRequest,
+        conv_key: str,
+        conv_id: str,
+        corr_id: str,
+        conv_ctx: ConversationContextModel,
+        orch_res: TaskExecutionResult,
+        resolved_child_id: int | None,
+        resolved_child_name: str | None,
+    ) -> WorkerTurnResponse:
+        self._record_turn_context(conv_key, conv_ctx, orch_res, resolved_child_id, resolved_child_name)
+        base = self._from_orchestrator(orch_res, conv_ctx)
+        evidence_records = build_evidence_records(
+            conv_id,
+            orch_res.step_results,
+            conv_ctx.active_child_profile_id or resolved_child_id,
+            conv_ctx.active_child_name or resolved_child_name,
+        )
+        nav_route, nav_meta = _extract_nav_metadata(orch_res, conv_id, corr_id)
+        base.correlation_id = corr_id
+        base.routing_category = RoutingCategory.APPLICATION_SPECIFIC
+        base.evidence_used = evidence_records
+        base.navigation_route = nav_route or base.navigation_route
+        base.navigation_metadata = nav_meta
+
+        if orch_res.task_status == OrchestratorTaskStatus.AWAITING_INFORMATION:
+            base.routing_status = RoutingStatus.CLARIFICATION_REQUIRED
+        elif orch_res.task_status == OrchestratorTaskStatus.AWAITING_APPROVAL:
+            base.routing_status = RoutingStatus.APPROVAL_REQUIRED
+        elif orch_res.task_status == OrchestratorTaskStatus.FAILED or any(
+            not s.success for s in orch_res.step_results.values()
+        ):
+            base.routing_status = RoutingStatus.EXECUTION_FAILED
+            base.final_response = deterministic_evidence_response(
+                request.input_text, evidence_records, base.final_response
+            )
+        elif orch_res.task_status == OrchestratorTaskStatus.COMPLETED:
+            base.routing_status = RoutingStatus.EXECUTED
+            if nav_meta is not None:
+                child_label = f" for {conv_ctx.active_child_name}" if conv_ctx.active_child_name else ""
+                page_label = (nav_meta.route_key or nav_meta.route).replace("_", " ")
+                base.final_response = f"Opening {page_label}{child_label} now."
+            elif evidence_records:
+                grounded, _ = await self._evidence_generator.generate(
+                    question=request.input_text,
+                    records=evidence_records,
+                    user_role=request.user_context.user_role,
+                    recent_history=conv_ctx.recent_history,
+                    fallback_text=base.final_response,
+                )
+                if grounded:
+                    base.final_response = grounded
+
+        self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, base)
+        return base
+
     async def handle_turn(self, request: MainAgentRequest) -> WorkerTurnResponse:
+        corr_id = request.correlation_id or f"corr-{uuid.uuid4().hex[:12]}"
+        conv_key, conv_id, conv_ctx = self._get_conv_context(request)
+
         # Safety takes precedence over all workflows
         if safety.classify_utterance(request.input_text) == safety.SafetyTier.IMMEDIATE_DANGER:
             mode = "ParentBuddy" if request.user_context.user_role == "Parent" else "ChildBuddy"
-            return WorkerTurnResponse(
+            res = WorkerTurnResponse(
                 request_id=request.request_id,
                 task_id=f"safety-{request.request_id}",
                 task_status=OrchestratorTaskStatus.COMPLETED.value,
                 handled_by_worker=True,
+                routing_category=RoutingCategory.SAFETY_CRITICAL,
+                routing_status=RoutingStatus.SAFETY_BLOCKED,
+                correlation_id=corr_id,
                 final_response=safety.immediate_danger_response(mode),
+                updated_context=conv_ctx,
             )
-
-        conv_key, conv_ctx = self._get_conv_context(request)
+            self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+            return res
 
         # 1. Resume pending clarification if one is waiting (e.g. parent replied "Shreyansh.")
         if conv_ctx.pending_clarification is not None and request.user_context.user_role == "Parent":
@@ -278,17 +447,22 @@ class WorkerRuntimeService:
                     request.input_text, request.user_context, conv_ctx
                 )
                 if child_err:
-                    return WorkerTurnResponse(
+                    res = WorkerTurnResponse(
                         request_id=request.request_id,
                         task_id=pending.task_id or f"clarify-{request.request_id}",
                         task_status=OrchestratorTaskStatus.AWAITING_INFORMATION.value,
                         handled_by_worker=True,
+                        routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                        routing_status=RoutingStatus.CLARIFICATION_REQUIRED,
+                        correlation_id=corr_id,
                         requires_information=True,
                         missing_information=pending.missing_information or ["childProfileId"],
                         clarification_question=child_err,
                         final_response=child_err,
                         updated_context=conv_ctx,
                     )
+                    self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+                    return res
                 if resolved_id is not None and pending.capability_id:
                     conv_ctx.active_child_profile_id = resolved_id
                     conv_ctx.active_child_name = resolved_name
@@ -313,26 +487,33 @@ class WorkerRuntimeService:
                         plan=resume_plan,
                         user_context=updated_user,
                         request_id=request.request_id,
-                        conversation_id=request.conversation_id,
+                        conversation_id=conv_id,
                         voice_session_id=request.voice_session_id,
                         task_id=pending.task_id or None,
                     )
-                    self._record_turn_context(conv_key, conv_ctx, orch_res, resolved_id, resolved_name)
-                    return self._from_orchestrator(orch_res, conv_ctx)
+                    return await self._finalize_orchestrator_turn(
+                        request, conv_key, conv_id, corr_id, conv_ctx, orch_res, resolved_id, resolved_name
+                    )
 
         # 2. Resolve active child for this turn before running intent/planner
         resolved_child_id, resolved_child_name, child_err = self._resolve_parent_child(
             request.input_text, request.user_context, conv_ctx
         )
         if child_err:
-            return WorkerTurnResponse(
+            res = WorkerTurnResponse(
                 request_id=request.request_id,
                 task_id=f"child-resolve-{request.request_id}",
-                task_status=OrchestratorTaskStatus.COMPLETED.value,
+                task_status=OrchestratorTaskStatus.FAILED.value,
                 handled_by_worker=True,
+                routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                routing_status=RoutingStatus.EXECUTION_FAILED,
+                correlation_id=corr_id,
+                errors=["CHILD_PROFILE_NOT_FOUND"],
                 final_response=child_err,
                 updated_context=conv_ctx,
             )
+            self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+            return res
 
         effective_user_ctx = request.user_context
         if resolved_child_id is not None:
@@ -341,19 +522,43 @@ class WorkerRuntimeService:
                 conv_ctx.active_child_name = resolved_child_name
             effective_user_ctx = request.user_context.model_copy(update={"child_profile_id": resolved_child_id})
 
-        # Merge durable conversation context into page_context for classifier visibility
         merged_ctx = dict(request.page_context or {})
         if conv_ctx.last_route_key:
             merged_ctx.setdefault("lastRouteKey", conv_ctx.last_route_key)
         if conv_ctx.last_report is not None:
             merged_ctx.setdefault("lastReportSummary", conv_ctx.last_report.summary)
+            merged_ctx.setdefault("lastReportType", conv_ctx.last_report.resource_type)
         if conv_ctx.active_child_name:
             merged_ctx.setdefault("activeChildName", conv_ctx.active_child_name)
         enriched_request = request.model_copy(
-            update={"user_context": effective_user_ctx, "page_context": merged_ctx}
+            update={"user_context": effective_user_ctx, "conversation_id": conv_id, "page_context": merged_ctx}
         )
 
         agent_res = await self._main_agent.process(enriched_request)
+
+        # Explicitly guard against LLM/validation errors pretending to be ordinary conversation on app requests
+        if agent_res.task_status == TaskStatus.FAILED or agent_res.errors:
+            if _is_application_specific_text(request.input_text, conv_ctx) or (
+                agent_res.intent is not None
+                and agent_res.intent.intent_type not in (IntentType.CONVERSATION, IntentType.UNKNOWN)
+            ):
+                res = WorkerTurnResponse(
+                    request_id=request.request_id,
+                    task_id=agent_res.task_id,
+                    task_status=OrchestratorTaskStatus.FAILED.value,
+                    handled_by_worker=True,
+                    routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                    routing_status=RoutingStatus.EXECUTION_FAILED,
+                    correlation_id=corr_id,
+                    errors=agent_res.errors or ["WORKER_PLANNING_FAILED"],
+                    final_response=(
+                        "I couldn't process that MindCare data or navigation request right now. "
+                        "Please try again shortly."
+                    ),
+                    updated_context=conv_ctx,
+                )
+                self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+                return res
 
         # Re-check childName from intent parameters if classifier extracted one
         if agent_res.intent and agent_res.intent.parameters.get("childName"):
@@ -364,14 +569,20 @@ class WorkerRuntimeService:
                 param_child_name=str(agent_res.intent.parameters.get("childName")),
             )
             if cerr2:
-                return WorkerTurnResponse(
+                res = WorkerTurnResponse(
                     request_id=request.request_id,
                     task_id=agent_res.task_id,
-                    task_status=OrchestratorTaskStatus.COMPLETED.value,
+                    task_status=OrchestratorTaskStatus.FAILED.value,
                     handled_by_worker=True,
+                    routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                    routing_status=RoutingStatus.EXECUTION_FAILED,
+                    correlation_id=corr_id,
+                    errors=["CHILD_PROFILE_NOT_FOUND"],
                     final_response=cerr2,
                     updated_context=conv_ctx,
                 )
+                self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+                return res
             if cid2 is not None:
                 resolved_child_id = cid2
                 resolved_child_name = cname2
@@ -398,7 +609,6 @@ class WorkerRuntimeService:
 
         # Handle AWAITING_INFORMATION from MainAIAgent
         if agent_res.task_status == TaskStatus.AWAITING_INFORMATION:
-            # 1) Follow-up navigation ("that page")
             if (
                 agent_res.intent
                 and agent_res.intent.intent_type.value == "navigation"
@@ -423,14 +633,14 @@ class WorkerRuntimeService:
                     plan=fallback_plan,
                     user_context=effective_user_ctx,
                     request_id=request.request_id,
-                    conversation_id=request.conversation_id,
+                    conversation_id=conv_id,
                     voice_session_id=request.voice_session_id,
                     task_id=agent_res.task_id,
                 )
-                self._record_turn_context(conv_key, conv_ctx, orch_res, resolved_child_id, resolved_child_name)
-                return self._from_orchestrator(orch_res, conv_ctx)
+                return await self._finalize_orchestrator_turn(
+                    request, conv_key, conv_id, corr_id, conv_ctx, orch_res, resolved_child_id, resolved_child_name
+                )
 
-            # 2) If MainAIAgent only asked for childProfileId/childName but we already resolved it, execute directly!
             if agent_res.execution_plan and agent_res.execution_plan.steps and resolved_child_id is not None:
                 only_child_missing = all(
                     m in ("childProfileId", "childName", "child") for m in (agent_res.missing_information or [])
@@ -440,14 +650,14 @@ class WorkerRuntimeService:
                         plan=agent_res.execution_plan,
                         user_context=effective_user_ctx,
                         request_id=request.request_id,
-                        conversation_id=request.conversation_id,
+                        conversation_id=conv_id,
                         voice_session_id=request.voice_session_id,
                         task_id=agent_res.task_id,
                     )
-                    self._record_turn_context(conv_key, conv_ctx, orch_res, resolved_child_id, resolved_child_name)
-                    return self._from_orchestrator(orch_res, conv_ctx)
+                    return await self._finalize_orchestrator_turn(
+                        request, conv_key, conv_id, corr_id, conv_ctx, orch_res, resolved_child_id, resolved_child_name
+                    )
 
-            # 3) Otherwise store durable pending_clarification so next turn resumes cleanly
             primary_cap = (
                 agent_res.execution_plan.steps[0].action
                 if agent_res.execution_plan and agent_res.execution_plan.steps
@@ -466,22 +676,27 @@ class WorkerRuntimeService:
                 parameters=dict(agent_res.intent.parameters) if agent_res.intent else {},
                 missing_information=list(agent_res.missing_information or ["childProfileId"]),
                 question=question,
+                created_at_utc=datetime.now(timezone.utc).isoformat(),
             )
-            return WorkerTurnResponse(
+            res = WorkerTurnResponse(
                 request_id=request.request_id,
                 task_id=agent_res.task_id,
                 task_status=OrchestratorTaskStatus.AWAITING_INFORMATION.value,
                 handled_by_worker=True,
+                routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                routing_status=RoutingStatus.CLARIFICATION_REQUIRED,
+                correlation_id=corr_id,
                 requires_information=True,
                 missing_information=conv_ctx.pending_clarification.missing_information,
                 clarification_question=question,
                 final_response=question,
                 updated_context=conv_ctx,
             )
+            self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+            return res
 
         # Execute planned capability steps
         if agent_res.execution_plan and agent_res.execution_plan.steps:
-            # If a parent has 2+ children and none is resolved for a child-sensitive capability, ask which child
             needs_child = any(s.action in _CHILD_SENSITIVE_CAPABILITIES for s in agent_res.execution_plan.steps)
             if (
                 request.user_context.user_role == "Parent"
@@ -500,47 +715,108 @@ class WorkerRuntimeService:
                     parameters=dict(agent_res.execution_plan.steps[0].parameters or {}),
                     missing_information=["childProfileId"],
                     question=question,
+                    created_at_utc=datetime.now(timezone.utc).isoformat(),
                 )
-                return WorkerTurnResponse(
+                res = WorkerTurnResponse(
                     request_id=request.request_id,
                     task_id=agent_res.task_id,
                     task_status=OrchestratorTaskStatus.AWAITING_INFORMATION.value,
                     handled_by_worker=True,
+                    routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                    routing_status=RoutingStatus.CLARIFICATION_REQUIRED,
+                    correlation_id=corr_id,
                     requires_information=True,
                     missing_information=["childProfileId"],
                     clarification_question=question,
                     final_response=question,
                     updated_context=conv_ctx,
                 )
+                self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+                return res
 
             orch_res = await self._orchestrator.start_task(
                 plan=agent_res.execution_plan,
                 user_context=effective_user_ctx,
                 request_id=request.request_id,
-                conversation_id=request.conversation_id,
+                conversation_id=conv_id,
                 voice_session_id=request.voice_session_id,
                 task_id=agent_res.task_id,
             )
-            self._record_turn_context(conv_key, conv_ctx, orch_res, resolved_child_id, resolved_child_name)
-            return self._from_orchestrator(orch_res, conv_ctx)
+            return await self._finalize_orchestrator_turn(
+                request, conv_key, conv_id, corr_id, conv_ctx, orch_res, resolved_child_id, resolved_child_name
+            )
 
-        # Follow-up question grounded in last retrieved report (e.g. "What was his most common mood?")
-        grounded_reply = self._answer_from_last_report(request.input_text, conv_ctx)
-        if grounded_reply is not None:
-            return WorkerTurnResponse(
+        # Follow-up question grounded in last retrieved structured evidence
+        if _is_report_followup_question(request.input_text, agent_res.intent, conv_ctx) and conv_ctx.last_report is not None:
+            rep = conv_ctx.last_report
+            # Re-verify ownership if parent switched children or report belongs to another child
+            if request.user_context.user_role == "Parent" and request.user_context.authorized_child_ids:
+                if rep.child_profile_id and rep.child_profile_id not in request.user_context.authorized_child_ids:
+                    res = WorkerTurnResponse(
+                        request_id=request.request_id,
+                        task_id=agent_res.task_id,
+                        task_status=OrchestratorTaskStatus.FAILED.value,
+                        handled_by_worker=True,
+                        routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                        routing_status=RoutingStatus.EXECUTION_FAILED,
+                        correlation_id=corr_id,
+                        errors=["UNAUTHORIZED"],
+                        final_response="You are not authorized to view that child's report.",
+                        updated_context=conv_ctx,
+                    )
+                    self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+                    return res
+
+            records = [build_evidence_from_last_report(conv_id, rep, conv_ctx.active_child_name)]
+            grounded_reply, _ = await self._evidence_generator.generate(
+                question=request.input_text,
+                records=records,
+                user_role=request.user_context.user_role,
+                recent_history=conv_ctx.recent_history,
+            )
+            res = WorkerTurnResponse(
                 request_id=request.request_id,
                 task_id=agent_res.task_id,
                 task_status=OrchestratorTaskStatus.COMPLETED.value,
                 handled_by_worker=True,
+                routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                routing_status=RoutingStatus.EXECUTED,
+                correlation_id=corr_id,
+                evidence_used=records,
                 final_response=grounded_reply,
                 updated_context=conv_ctx,
             )
+            self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+            return res
+
+        # If text clearly asked for application data/actions without a plan, fail explicitly instead of legacy fallback
+        if _is_application_specific_text(request.input_text, conv_ctx):
+            res = WorkerTurnResponse(
+                request_id=request.request_id,
+                task_id=agent_res.task_id,
+                task_status=OrchestratorTaskStatus.FAILED.value,
+                handled_by_worker=True,
+                routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+                routing_status=RoutingStatus.EXECUTION_FAILED,
+                correlation_id=corr_id,
+                errors=agent_res.errors or ["CAPABILITY_PLAN_UNAVAILABLE"],
+                final_response=(
+                    "I couldn't find or run the right MindCare data capability for that request right now. "
+                    "Please clarify which report, child, or page you want to check."
+                ),
+                updated_context=conv_ctx,
+            )
+            self._log_turn_diagnostics(corr_id, conv_id, request, conv_ctx, res)
+            return res
 
         return WorkerTurnResponse(
             request_id=request.request_id,
             task_id=agent_res.task_id,
             task_status=OrchestratorTaskStatus.COMPLETED.value,
             handled_by_worker=False,
+            routing_category=RoutingCategory.ORDINARY_CONVERSATION,
+            routing_status=RoutingStatus.ORDINARY_CHAT,
+            correlation_id=corr_id,
             final_response=agent_res.final_response,
             errors=agent_res.errors,
             updated_context=conv_ctx,
@@ -596,25 +872,8 @@ class WorkerRuntimeService:
         report = conv_ctx.last_report
         if report is None:
             return None
-        lower = (input_text or "").lower()
-        data = report.data or {}
-        child = report.child_name or conv_ctx.active_child_name or "your child"
-
-        if any(k in lower for k in ("common mood", "most mood", "mood", "feeling")):
-            most_common = data.get("mostCommonMood")
-            counts = data.get("moodCounts")
-            if most_common:
-                count_str = ""
-                if isinstance(counts, dict) and most_common in counts:
-                    count_str = f" ({counts[most_common]} check-in(s))"
-                return f"Based on {child}'s retrieved report, the most common mood was {most_common}{count_str}."
-            if data.get("resultState") in ("NoData", "NotGenerated"):
-                return f"There is no mood check-in data recorded in {child}'s retrieved report yet."
-
-        if any(k in lower for k in ("weekly report", "in the report", "tell me more", "what is in", "summary")):
-            if report.summary:
-                return f"From {child}'s retrieved report: {report.summary}"
-        return None
+        record = build_evidence_from_last_report(conv_ctx.conversation_id, report, conv_ctx.active_child_name)
+        return deterministic_evidence_response(input_text, [record])
 
     def _record_turn_context(
         self,
@@ -651,12 +910,16 @@ class WorkerRuntimeService:
                     ctx.active_child_profile_id = cid
                 if isinstance(cname, str) and cname:
                     ctx.active_child_name = cname
+                rep_id = data.get("reportId") if isinstance(data.get("reportId"), int) else None
                 ctx.last_report = LastReportContext(
                     resource_type=step_res.capability_id,
+                    report_id=rep_id,
                     child_profile_id=int(cid) if isinstance(cid, int) else 0,
                     child_name=str(cname),
-                    period_start=str(data.get("weekStartDate") or data.get("reportDate") or "") or None,
-                    period_end=str(data.get("weekEndDate") or "") or None,
+                    result_state=str(data.get("resultState") or "Success"),
+                    source=str(data.get("source") or "") or None,
+                    period_start=str(data.get("periodStart") or data.get("weekStartDate") or data.get("reportDate") or "") or None,
+                    period_end=str(data.get("periodEnd") or data.get("weekEndDate") or "") or None,
                     route_key=str(rk) if rk else None,
                     summary=step_res.summary or str(data.get("summary") or ""),
                     data=dict(data),
@@ -664,6 +927,34 @@ class WorkerRuntimeService:
                 )
 
         self._conv_context[conv_key] = ctx
+
+    @staticmethod
+    def _log_turn_diagnostics(
+        corr_id: str,
+        conv_id: str,
+        request: MainAgentRequest,
+        conv_ctx: ConversationContextModel,
+        response: WorkerTurnResponse,
+    ) -> None:
+        caps = ",".join(e.capability_id for e in response.evidence_used) or "none"
+        states = ",".join(e.result_state for e in response.evidence_used) or "none"
+        logger.info(
+            "worker_turn correlation_id=%s request_id=%s conversation_id=%s source=%s role=%s "
+            "child_profile_id=%s routing_category=%s routing_status=%s task_status=%s "
+            "capabilities=%s result_states=%s navigation_route=%s",
+            corr_id,
+            request.request_id,
+            conv_id,
+            request.input_source,
+            request.user_context.user_role,
+            conv_ctx.active_child_profile_id,
+            response.routing_category.value,
+            response.routing_status.value,
+            response.task_status,
+            caps,
+            states,
+            response.navigation_route,
+        )
 
     @staticmethod
     def _from_orchestrator(
@@ -684,11 +975,21 @@ class WorkerRuntimeService:
         if res.task_status == OrchestratorTaskStatus.COMPLETED and summaries:
             final_text = " ".join(summaries)
 
+        routing_status = (
+            RoutingStatus.AWAITING_INFORMATION if False else
+            RoutingStatus.CLARIFICATION_REQUIRED if res.task_status == OrchestratorTaskStatus.AWAITING_INFORMATION else
+            RoutingStatus.APPROVAL_REQUIRED if res.task_status == OrchestratorTaskStatus.AWAITING_APPROVAL else
+            RoutingStatus.EXECUTION_FAILED if res.task_status == OrchestratorTaskStatus.FAILED else
+            RoutingStatus.EXECUTED
+        )
+
         return WorkerTurnResponse(
             request_id=res.request_id,
             task_id=res.task_id,
             task_status=res.task_status.value,
             handled_by_worker=True,
+            routing_category=RoutingCategory.APPLICATION_SPECIFIC,
+            routing_status=routing_status,
             requires_information=res.task_status == OrchestratorTaskStatus.AWAITING_INFORMATION,
             missing_information=res.missing_information,
             clarification_question=res.final_response if res.task_status == OrchestratorTaskStatus.AWAITING_INFORMATION else None,

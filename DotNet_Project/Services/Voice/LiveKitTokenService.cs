@@ -20,7 +20,8 @@ public interface ILiveKitTokenService
         string participantIdentity,
         string voiceMode,
         string userId,
-        int? childProfileId);
+        int? childProfileId,
+        string? conversationId = null);
 }
 
 public class LiveKitTokenService(
@@ -33,7 +34,8 @@ public class LiveKitTokenService(
         string participantIdentity,
         string voiceMode,
         string userId,
-        int? childProfileId)
+        int? childProfileId,
+        string? conversationId = null)
     {
         var opts = options.Value;
         var url = FirstNonEmpty(opts.Url, configuration["LIVEKIT_URL"]);
@@ -64,6 +66,7 @@ public class LiveKitTokenService(
         {
             mode = pythonMode,
             session_id = sessionId,
+            conversation_id = string.IsNullOrWhiteSpace(conversationId) ? null : conversationId.Trim(),
             user_id = userId,
             child_profile_id = childProfileId
         });

@@ -3,7 +3,36 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!app) return;
 
     const voiceMode = app.dataset.voiceMode || 'ChildBuddy';
+    const userRole = app.dataset.userRole || (voiceMode === 'ParentBuddy' ? 'Parent' : 'Child');
+    const idKey = app.dataset.storageKey || (userRole === 'Parent' ? 'mindcare-parent-buddy-conversation-id' : 'mindcare-buddy-conversation-id');
+    const panelOpenKey = `${idKey}-open`;
+    const pendingNavKey = 'mindcare-pending-nav-confirm';
     const fallbackUrl = app.dataset.fallbackUrl || '/Child/Buddy';
+
+    const CHILD_APPROVED_ROUTES = new Set([
+        '/Child/Index', '/Child/Journal', '/Child/Mood', '/Child/MoodCheckIn',
+        '/Child/Insights', '/Child/DailyInsights', '/Child/Relaxation',
+        '/Assessment/Index', '/Child/Buddy', '/Child/VoiceBuddy'
+    ]);
+    const PARENT_APPROVED_ROUTES = new Set([
+        '/Parent/Index', '/Parent/WeeklyInsights', '/Parent/DailyWellbeingSummary',
+        '/Parent/Report', '/Parent/History', '/Parent/Buddy', '/Parent/VoiceBuddy',
+        '/Parent/ChildDetails', '/Parent/DailyActivity'
+    ]);
+
+    const isApprovedNavRoute = (route) => {
+        if (!route || typeof route !== 'string') return false;
+        const trimmed = route.trim();
+        if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\') || trimmed.includes(':')) {
+            return false;
+        }
+        const path = trimmed.split('?')[0];
+        const allowed = userRole === 'Parent' ? PARENT_APPROVED_ROUTES : CHILD_APPROVED_ROUTES;
+        for (const candidate of allowed) {
+            if (candidate.toLowerCase() === path.toLowerCase()) return true;
+        }
+        return false;
+    };
 
     const startBtn = document.getElementById('voiceStartBtn');
     const muteBtn = document.getElementById('voiceMuteBtn');
@@ -51,10 +80,72 @@ document.addEventListener('DOMContentLoaded', () => {
     let levelTimer = null;
     let isMuted = false;
     let sessionEndedNotified = false;
+    let isIntentionalNavigation = false;
     const seenSegmentIds = new Set();
 
     const getCsrfToken = () =>
         document.querySelector('input[name="__RequestVerificationToken"]')?.value || '';
+
+    const resolveConversationId = async () => {
+        let convId = sessionStorage.getItem(idKey);
+        if (convId && convId.toLowerCase() === 'default') convId = null;
+        if (!convId) {
+            try {
+                const res = await fetch('/api/worker/buddy/active-conversation');
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data?.hasActive && data.conversationId) {
+                        convId = data.conversationId;
+                    }
+                }
+            } catch {
+                // server will allocate authoritative conversationId if null
+            }
+        }
+        if (convId) sessionStorage.setItem(idKey, convId);
+        return convId || null;
+    };
+
+    const confirmPendingNavigation = async () => {
+        const raw = sessionStorage.getItem(pendingNavKey);
+        if (!raw) return;
+        try {
+            const pendingNav = JSON.parse(raw);
+            if (!pendingNav?.route || !isApprovedNavRoute(pendingNav.route)) {
+                sessionStorage.removeItem(pendingNavKey);
+                return;
+            }
+            const targetPath = pendingNav.route.split('?')[0].toLowerCase();
+            if (window.location.pathname.toLowerCase() !== targetPath) return;
+
+            const token = getCsrfToken();
+            const res = await fetch('/api/worker/buddy/confirm-navigation', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'RequestVerificationToken': token,
+                    'X-CSRF-TOKEN': token
+                },
+                body: JSON.stringify({
+                    conversationId: pendingNav.conversationId || sessionStorage.getItem(idKey),
+                    route: pendingNav.route,
+                    routeKey: pendingNav.routeKey || null,
+                    taskId: pendingNav.taskId || null,
+                    correlationId: pendingNav.correlationId || null,
+                    inputSource: pendingNav.inputSource || 'voice'
+                })
+            });
+            sessionStorage.removeItem(pendingNavKey);
+            if (res.ok) {
+                const confirmedData = await res.json().catch(() => null);
+                if (confirmedData?.confirmationMessage) {
+                    appendTranscript('assistant', confirmedData.confirmationMessage);
+                }
+            }
+        } catch {
+            sessionStorage.removeItem(pendingNavKey);
+        }
+    };
 
     const setState = (nextState, customText) => {
         currentState = nextState;
@@ -237,9 +328,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         try {
             const token = getCsrfToken();
+            const convId = await resolveConversationId();
             const payload = {
                 voiceMode,
-                preferredLanguage: langSelect?.value || 'English'
+                preferredLanguage: langSelect?.value || 'English',
+                conversationId: convId
             };
             if (childSelect && childSelect.value) {
                 payload.childProfileId = Number(childSelect.value);
@@ -262,6 +355,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             activeSession = await res.json();
+            if (activeSession?.conversationId) {
+                sessionStorage.setItem(idKey, activeSession.conversationId);
+            }
 
             const { Room, RoomEvent } = window.LivekitClient;
             room = new Room({ adaptiveStream: true, dynacast: true });
@@ -282,13 +378,33 @@ document.addEventListener('DOMContentLoaded', () => {
             room.on(RoomEvent.Reconnected, () => setState(isMuted ? STATES.Listening : STATES.Listening, isMuted ? 'Muted' : undefined));
             room.on(RoomEvent.Disconnected, () => {
                 stopAudioResources();
-                notifyEndSession('Interrupted', false);
+                if (!isIntentionalNavigation) {
+                    notifyEndSession('Interrupted', false);
+                }
                 setState(STATES.Completed);
             });
 
             room.on(RoomEvent.DataReceived, (bytes, _participant, _kind, topic) => {
                 try {
                     const data = JSON.parse(new TextDecoder().decode(bytes));
+                    if (topic === 'navigation') {
+                        if (isApprovedNavRoute(data?.route)) {
+                            const navConvId = data.conversationId || sessionStorage.getItem(idKey) || activeSession?.conversationId;
+                            if (navConvId) sessionStorage.setItem(idKey, navConvId);
+                            sessionStorage.setItem(panelOpenKey, 'true');
+                            sessionStorage.setItem(pendingNavKey, JSON.stringify({
+                                conversationId: navConvId || null,
+                                route: data.route,
+                                routeKey: data.routeKey || null,
+                                taskId: data.taskId || null,
+                                correlationId: data.correlationId || null,
+                                inputSource: 'voice'
+                            }));
+                            isIntentionalNavigation = true;
+                            window.location.assign(data.route);
+                        }
+                        return;
+                    }
                     if (topic === 'text_fallback' && data.text) {
                         appendTranscript('assistant', data.text);
                     } else if (topic === 'capability_result' && window.MindCareChildCapabilities) {
@@ -354,11 +470,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Release local mic/WebRTC on page navigation without terminating the logical VoiceSession.
     window.addEventListener('beforeunload', () => {
+        isIntentionalNavigation = true;
         stopAudioResources();
         if (room) {
             try { room.disconnect(); } catch {}
         }
     });
 
+    confirmPendingNavigation();
     setState(STATES.Idle);
 });

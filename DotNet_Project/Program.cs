@@ -13,14 +13,14 @@ LoadDotEnv();
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
 
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? "Data Source=mindcare.db";
-
-var dbProvider = builder.Configuration.GetValue<string>("DatabaseProvider")
-    ?? (connectionString.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase) ? "Sqlite" : "MySql");
-
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
+builder.Services.AddDbContext<ApplicationDbContext>((sp, options) =>
 {
+    var config = sp.GetRequiredService<IConfiguration>();
+    var connectionString = config.GetConnectionString("DefaultConnection")
+        ?? "Data Source=mindcare.db";
+    var dbProvider = config.GetValue<string>("DatabaseProvider")
+        ?? (connectionString.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase) ? "Sqlite" : "MySql");
+
     if (dbProvider.Equals("Sqlite", StringComparison.OrdinalIgnoreCase))
     {
         options.UseSqlite(connectionString);
@@ -130,6 +130,7 @@ builder.Services.AddScoped<IWorkflowPersistenceService, WorkflowPersistenceServi
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.IActionExecutor, DotNet_Project.Services.Capabilities.Execution.ActionExecutor>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.IWorkerActionCoordinator, DotNet_Project.Services.Capabilities.Execution.WorkerActionCoordinator>();
 builder.Services.AddScoped<IWorkerAgentClient, WorkerAgentClient>();
+builder.Services.AddSingleton<IWorkerExecutionTokenService, WorkerExecutionTokenService>();
 builder.Services.AddScoped<IMindCareContextService, MindCareContextService>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.BreathingStartHandler>();
 builder.Services.AddScoped<DotNet_Project.Services.Capabilities.Execution.ICapabilityHandler, DotNet_Project.Services.Capabilities.Handlers.GameStartHandler>();
@@ -263,15 +264,15 @@ void LoadDotEnv()
                     {
                         Environment.SetEnvironmentVariable(key, value);
                     }
-                    if (key.Equals("GEMINI_API_KEY", StringComparison.OrdinalIgnoreCase))
+                    if (key.Equals("GEMINI_API_KEY", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("Gemini__ApiKey")))
                     {
                         Environment.SetEnvironmentVariable("Gemini__ApiKey", value);
                     }
-                    if (key.Equals("GEMINI_MODEL", StringComparison.OrdinalIgnoreCase))
+                    if (key.Equals("GEMINI_MODEL", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("Gemini__Model")))
                     {
                         Environment.SetEnvironmentVariable("Gemini__Model", value);
                     }
-                    if (key.Equals("DATABASE_PROVIDER", StringComparison.OrdinalIgnoreCase))
+                    if (key.Equals("DATABASE_PROVIDER", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DatabaseProvider")))
                     {
                         Environment.SetEnvironmentVariable("DatabaseProvider", value);
                     }
@@ -291,7 +292,11 @@ void LoadDotEnv()
                     {
                         Environment.SetEnvironmentVariable("LiveKit__ServiceToken", value);
                     }
-                    if (key.Equals("DEFAULT_CONNECTION", StringComparison.OrdinalIgnoreCase))
+                    if (key.Equals("WORKER_AGENT_BASE_URL", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WorkerAgent__BaseUrl")))
+                    {
+                        Environment.SetEnvironmentVariable("WorkerAgent__BaseUrl", value);
+                    }
+                    if (key.Equals("DEFAULT_CONNECTION", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection")))
                     {
                         Environment.SetEnvironmentVariable("ConnectionStrings__DefaultConnection", value);
                     }

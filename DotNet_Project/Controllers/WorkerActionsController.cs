@@ -4,6 +4,7 @@ using DotNet_Project.Configuration;
 using DotNet_Project.Data;
 using DotNet_Project.DTOs;
 using DotNet_Project.Models;
+using DotNet_Project.Services.Capabilities;
 using DotNet_Project.Services.Capabilities.Execution;
 using DotNet_Project.Services.Voice;
 using Microsoft.AspNetCore.Antiforgery;
@@ -28,7 +29,8 @@ public class WorkerActionsController(
     UserManager<ApplicationUser> userManager,
     IAntiforgery antiforgery,
     IOptions<LiveKitOptions> liveKitOptions,
-    IConfiguration configuration) : ControllerBase
+    IConfiguration configuration,
+    IWorkerExecutionTokenService? executionTokenService = null) : ControllerBase
 {
     private static readonly TimeSpan MaxSessionAge = TimeSpan.FromHours(2);
 
@@ -88,6 +90,62 @@ public class WorkerActionsController(
 
             if (string.IsNullOrWhiteSpace(request.SessionId))
             {
+                if (Request.Headers.TryGetValue("X-MindCare-Execution-Token", out var execToken) &&
+                    executionTokenService is not null)
+                {
+                    var grant = executionTokenService.ValidateToken(execToken.ToString());
+                    if (grant is null)
+                    {
+                        return (null, Unauthorized(ApiErrorResponse.WithError("Invalid or expired worker execution token.")));
+                    }
+
+                    var grantUser = await userManager.FindByIdAsync(grant.UserId);
+                    if (grantUser is null)
+                    {
+                        return (null, Unauthorized(ApiErrorResponse.WithError("Authenticated execution user not found.")));
+                    }
+
+                    var grantRoles = await userManager.GetRolesAsync(grantUser);
+                    var grantRole = grantRoles.Contains("Parent", StringComparer.OrdinalIgnoreCase)
+                        ? "Parent"
+                        : grantRoles.Contains("Child", StringComparer.OrdinalIgnoreCase)
+                            ? "Child"
+                            : null;
+                    if (grantRole is null)
+                    {
+                        return (null, Forbid());
+                    }
+
+                    int? resolvedGrantChildId;
+                    if (grantRole == "Child")
+                    {
+                        var childRow = await db.ChildProfiles.AsNoTracking()
+                            .Where(c => c.ChildUserId == grant.UserId)
+                            .Select(c => (int?)c.Id)
+                            .FirstOrDefaultAsync(cancellationToken);
+                        resolvedGrantChildId = childRow ?? grant.ChildProfileId;
+                    }
+                    else
+                    {
+                        resolvedGrantChildId = await ResolveParentChildProfileIdAsync(
+                            grant.UserId,
+                            request.ChildProfileId ?? grant.ChildProfileId,
+                            request.Input,
+                            cancellationToken);
+                    }
+
+                    return (new CapabilityExecutionContext
+                    {
+                        UserId = grant.UserId,
+                        Role = grantRole,
+                        BuddyMode = grantRole == "Parent" ? VoiceModes.ParentBuddy : VoiceModes.ChildBuddy,
+                        ChildProfileId = resolvedGrantChildId,
+                        SessionId = grant.ConversationId,
+                        CorrelationId = request.CorrelationId ?? request.TaskId,
+                        ConfirmedByUser = false
+                    }, null);
+                }
+
                 return (null, BadRequest(ApiErrorResponse.WithError("SessionId is required for service action execution.")));
             }
 

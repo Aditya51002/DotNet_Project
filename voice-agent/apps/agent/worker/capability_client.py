@@ -54,6 +54,8 @@ class HttpCapabilityClient(CapabilityClient):
         headers = {}
         if self._service_token:
             headers["X-MindCare-Service-Token"] = self._service_token
+        if getattr(user_context, "execution_token", None):
+            headers["X-MindCare-Execution-Token"] = user_context.execution_token
 
         params: dict[str, str] = {}
         if session_id:
@@ -92,6 +94,11 @@ class HttpCapabilityClient(CapabilityClient):
                 for p in (item.get("parameters") or [])
                 if isinstance(p, dict) and p.get("required") and p.get("name")
             ]
+            allowed_params = [
+                p["name"]
+                for p in (item.get("parameters") or [])
+                if isinstance(p, dict) and p.get("name")
+            ]
             specs.append(
                 CapabilitySpec(
                     capability_id=item["id"],
@@ -99,6 +106,7 @@ class HttpCapabilityClient(CapabilityClient):
                     description=item.get("description") or "",
                     allowed_roles=list(allowed),
                     required_parameters=req_params,
+                    allowed_parameters=allowed_params,
                     requires_confirmation=bool(item.get("requiresConfirmation", False)),
                     is_enabled=True,
                     risk_level=str(item.get("riskLevel") or "Low"),

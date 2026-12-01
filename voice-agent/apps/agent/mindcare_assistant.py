@@ -30,7 +30,7 @@ from apps.agent.orchestrator import StubWorkerOrchestrator, WorkerOrchestratorPr
 from apps.agent.planner import ContextAwarePlanner
 from apps.agent.retrieval import Passages, Retriever, is_small_talk
 from apps.agent.workflows import WorkflowEngine, WorkflowState
-from apps.agent.worker.runtime import WorkerRuntimeService
+from apps.agent.worker.runtime import WorkerRuntimeService, _is_application_specific_text
 from apps.agent.worker.schemas import (
     AuthenticatedUserContext,
     ConversationContextModel,
@@ -68,6 +68,8 @@ class MindCareAssistant(Agent):
         acoustic_processor: AsyncAcousticProcessor | None = None,
         worker_runtime: WorkerRuntimeService | None = None,
         on_navigation: Callable[[str], None] | None = None,
+        conversation_id: str | None = None,
+        on_navigation_event: Callable[[dict], None] | None = None,
     ) -> None:
         validated_mode = validate_agent_mode(mode, settings)
         super().__init__(instructions=mindcare_prompts.instructions(validated_mode, settings))
@@ -76,6 +78,11 @@ class MindCareAssistant(Agent):
         self._user_id = user_id
         self._session_id = session_id
         self._child_profile_id = child_profile_id
+        self._conversation_id = (
+            conversation_id.strip()
+            if isinstance(conversation_id, str) and conversation_id.strip() and conversation_id.strip().lower() != "default"
+            else None
+        )
         self._api = api_client
         self._retrieve = retrieve
         self._on_sources = on_sources
@@ -95,6 +102,7 @@ class MindCareAssistant(Agent):
         self._pending_offer: str | None = None
         self._worker_runtime = worker_runtime
         self._on_navigation = on_navigation
+        self._on_navigation_event = on_navigation_event
         self._linked_children: list[LinkedChildContext] = []
         self._conversation_context: ConversationContextModel | None = None
         self._acoustic_processor = acoustic_processor
@@ -156,12 +164,15 @@ class MindCareAssistant(Agent):
         )
         if ctx is not None:
             self._session_context = ctx
+            ctx_conv_id = getattr(ctx, "conversation_id", None)
+            if isinstance(ctx_conv_id, str) and ctx_conv_id.strip() and ctx_conv_id.strip().lower() != "default":
+                self._conversation_id = ctx_conv_id.strip()
             self._long_term_memories = ctx.memories[: self._settings.mindcare_memory_limit]
             await self._workflow_engine.recover_session(self._session_id)
             if hasattr(self._api, "get_worker_context"):
                 try:
                     wctx = await self._api.get_worker_context(
-                        self._session_id, getattr(ctx, "conversation_id", None) or None
+                        self._session_id, self._conversation_id
                     )
                     if isinstance(wctx, dict):
                         self._linked_children = [
@@ -171,6 +182,8 @@ class MindCareAssistant(Agent):
                         raw_cc = wctx.get("conversation_context")
                         if isinstance(raw_cc, dict):
                             self._conversation_context = ConversationContextModel.model_validate(raw_cc)
+                            if self._conversation_context.conversation_id and self._conversation_context.conversation_id.lower() != "default":
+                                self._conversation_id = self._conversation_context.conversation_id
                             if self._conversation_context.active_child_profile_id:
                                 self._child_profile_id = self._conversation_context.active_child_profile_id
                         elif wctx.get("child_profile_id"):
@@ -242,8 +255,11 @@ class MindCareAssistant(Agent):
             )
             conv_id = (
                 (self._conversation_context.conversation_id if self._conversation_context else None)
+                or self._conversation_id
                 or (getattr(self._session_context, "conversation_id", None) if self._session_context else None)
             )
+            if isinstance(conv_id, str) and conv_id.strip().lower() == "default":
+                conv_id = None
             worker_req = MainAgentRequest(
                 request_id=f"voice-{uuid.uuid4().hex[:10]}",
                 user_context=auth_ctx,
@@ -255,6 +271,8 @@ class MindCareAssistant(Agent):
             worker_res = await self._worker_runtime.handle_turn(worker_req)
             if worker_res.updated_context is not None:
                 self._conversation_context = worker_res.updated_context
+                if worker_res.updated_context.conversation_id and worker_res.updated_context.conversation_id.lower() != "default":
+                    self._conversation_id = worker_res.updated_context.conversation_id
                 if worker_res.updated_context.active_child_profile_id:
                     self._child_profile_id = worker_res.updated_context.active_child_profile_id
                 if self._api is not None and self._session_id and hasattr(self._api, "save_worker_context"):
@@ -266,8 +284,22 @@ class MindCareAssistant(Agent):
                     except Exception:
                         pass
             if worker_res.handled_by_worker:
-                if worker_res.navigation_route and self._on_navigation is not None:
-                    self._on_navigation(worker_res.navigation_route)
+                if worker_res.navigation_route:
+                    if self._on_navigation_event is not None:
+                        meta = worker_res.navigation_metadata
+                        self._on_navigation_event(
+                            {
+                                "route": worker_res.navigation_route,
+                                "routeKey": meta.route_key if meta else None,
+                                "childProfileId": meta.child_profile_id if meta else self._child_profile_id,
+                                "taskId": worker_res.task_id,
+                                "conversationId": self._conversation_id,
+                                "correlationId": worker_res.correlation_id,
+                                "requiresConfirmation": True,
+                            }
+                        )
+                    elif self._on_navigation is not None:
+                        self._on_navigation(worker_res.navigation_route)
                 if worker_res.requires_approval:
                     return MainAIDecision(
                         requires_capability=True,
@@ -276,6 +308,16 @@ class MindCareAssistant(Agent):
                 return MainAIDecision(
                     requires_capability=True,
                     conversational_reply=worker_res.final_response,
+                )
+
+            # Never silently fall through to legacy voice planner/chat if application request was not handled
+            if _is_application_specific_text(user_text, self._conversation_context):
+                return MainAIDecision(
+                    requires_capability=True,
+                    conversational_reply=(
+                        "I couldn't retrieve that MindCare data or complete that navigation right now. "
+                        "Please try again shortly."
+                    ),
                 )
 
         active_wf = self._workflow_engine.get_active_for_session(session_id)

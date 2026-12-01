@@ -15,15 +15,21 @@ public sealed class NavigationOpenPageHandler : ICapabilityHandler
             ["child_dashboard"] = ("/Child/Index", ["Child"], false),
             ["journal"] = ("/Child/Journal", ["Child"], false),
             ["mood"] = ("/Child/Mood", ["Child"], false),
+            ["child_mood_checkin"] = ("/Child/MoodCheckIn", ["Child"], false),
             ["child_insights"] = ("/Child/Insights", ["Child"], false),
+            ["child_daily_insights"] = ("/Child/DailyInsights", ["Child"], false),
             ["relaxation"] = ("/Child/Relaxation", ["Child"], false),
             ["assessment"] = ("/Assessment/Index", ["Child"], false),
+            ["child_buddy"] = ("/Child/Buddy", ["Child"], false),
+            ["child_voice_buddy"] = ("/Child/VoiceBuddy", ["Child"], false),
             ["parent_dashboard"] = ("/Parent/Index", ["Parent"], false),
             ["parent_weekly_insights"] = ("/Parent/WeeklyInsights", ["Parent"], true),
             ["parent_daily_summary"] = ("/Parent/DailyWellbeingSummary", ["Parent"], true),
             ["parent_report"] = ("/Parent/Report", ["Parent"], true),
             ["parent_assessment_history"] = ("/Parent/History", ["Parent"], true),
-            ["parent_buddy"] = ("/Parent/Buddy", ["Parent"], false)
+            ["parent_child_details"] = ("/Parent/ChildDetails", ["Parent"], true),
+            ["parent_buddy"] = ("/Parent/Buddy", ["Parent"], false),
+            ["parent_voice_buddy"] = ("/Parent/VoiceBuddy", ["Parent"], false)
         };
 
     public Task<CapabilityExecutionResult> ExecuteAsync(
@@ -274,15 +280,19 @@ public sealed class AssessmentGetHistoryHandler(
             return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
         }
 
-        var childName = await db.ChildProfiles.AsNoTracking()
-            .Where(c => c.Id == childProfileId.Value)
-            .Select(c => c.ChildName)
-            .FirstOrDefaultAsync(cancellationToken) ?? "your child";
+        var authCheck = await StandardizedReportHelpers.VerifyAuthorizedChildAsync(
+            db, context, childProfileId.Value, CapabilityId, request.CorrelationId ?? context.CorrelationId, "assessment_history", cancellationToken);
+        if (authCheck.Failure is not null)
+        {
+            return authCheck.Failure;
+        }
 
+        var childName = authCheck.ChildName ?? "your child";
         var limit = CapabilityHandlerHelpers.GetInt(request.Parameters, "limit") ?? 5;
         var history = await assessmentService.GetHistoryAsync(childProfileId.Value, 1, Math.Clamp(limit, 1, 20));
         var isParent = string.Equals(context.Role, "Parent", StringComparison.OrdinalIgnoreCase);
         var resultState = history.TotalCount > 0 ? "Success" : "NoData";
+        var latestItem = history.Assessments.FirstOrDefault();
         var spoken = history.TotalCount > 0
             ? (isParent
                 ? $"{childName} has {history.TotalCount} completed wellbeing assessment(s). The most recent was on {history.Assessments[0].AssessmentDate:yyyy-MM-dd}."
@@ -299,11 +309,24 @@ public sealed class AssessmentGetHistoryHandler(
             SpokenSummary = spoken,
             Data = new Dictionary<string, object?>
             {
+                ["contractVersion"] = "2.0",
                 ["resultState"] = resultState,
                 ["childProfileId"] = childProfileId.Value,
                 ["childName"] = childName,
-                ["routeKey"] = isParent ? "parent_assessment_history" : "assessment",
+                ["resourceType"] = "assessment_history",
+                ["reportId"] = latestItem?.Id,
+                ["periodStart"] = history.Assessments.LastOrDefault()?.AssessmentDate,
+                ["periodEnd"] = latestItem?.AssessmentDate,
                 ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O"),
+                ["source"] = "AssessmentService",
+                ["summary"] = spoken,
+                ["metrics"] = new Dictionary<string, object?>
+                {
+                    ["totalCount"] = history.TotalCount,
+                    ["returnedCount"] = history.Assessments.Count,
+                    ["latestAssessmentDate"] = latestItem?.AssessmentDate
+                },
+                ["routeKey"] = isParent ? "parent_assessment_history" : "assessment",
                 ["totalCount"] = history.TotalCount,
                 ["items"] = history.Assessments.Select(i => new { id = i.Id, assessmentDate = i.AssessmentDate, status = i.Status, createdAt = i.CreatedAt }).ToList()
             }
@@ -355,7 +378,9 @@ public sealed class InsightsGetChildSummaryHandler(
     }
 }
 
-public sealed class InsightsGetWeeklyHandler(IWeeklyInsightService weeklyInsightService) : ICapabilityHandler
+public sealed class InsightsGetWeeklyHandler(
+    IWeeklyInsightService weeklyInsightService,
+    ApplicationDbContext? db = null) : ICapabilityHandler
 {
     public string CapabilityId => "insights.get_weekly";
 
@@ -364,9 +389,17 @@ public sealed class InsightsGetWeeklyHandler(IWeeklyInsightService weeklyInsight
         CapabilityExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        var correlationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty;
         if (!context.ChildProfileId.HasValue)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, correlationId);
+        }
+
+        var authCheck = await StandardizedReportHelpers.VerifyAuthorizedChildAsync(
+            db, context, context.ChildProfileId.Value, CapabilityId, correlationId, "weekly_insights", cancellationToken);
+        if (authCheck.Failure is not null)
+        {
+            return authCheck.Failure;
         }
 
         var insight = await weeklyInsightService.GetOrGenerateWeeklyInsightAsync(
@@ -374,7 +407,31 @@ public sealed class InsightsGetWeeklyHandler(IWeeklyInsightService weeklyInsight
 
         if (insight is null)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            var todayPeriod = ReportingPeriod.ForCalendarWeek(ReportingTimeZone.GetToday());
+            return new CapabilityExecutionResult
+            {
+                CapabilityId = CapabilityId,
+                CorrelationId = correlationId,
+                Status = CapabilityExecutionStatus.Completed,
+                SpokenSummary = $"A weekly insights report has not been generated for {authCheck.ChildName ?? "your child"} for this week yet.",
+                Data = new Dictionary<string, object?>
+                {
+                    ["contractVersion"] = "2.0",
+                    ["resultState"] = "NotGenerated",
+                    ["childProfileId"] = context.ChildProfileId.Value,
+                    ["childName"] = authCheck.ChildName,
+                    ["resourceType"] = "weekly_insights",
+                    ["reportId"] = null,
+                    ["periodStart"] = todayPeriod.StartDate.ToString("yyyy-MM-dd"),
+                    ["periodEnd"] = todayPeriod.EndDate.ToString("yyyy-MM-dd"),
+                    ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O"),
+                    ["source"] = "WeeklyInsightService",
+                    ["summary"] = "Weekly insights report has not been generated yet.",
+                    ["metrics"] = new Dictionary<string, object?>(),
+                    ["routeKey"] = "parent_weekly_insights",
+                    ["hasData"] = false
+                }
+            };
         }
 
         var mostCommonMood = insight.MoodCounts.Count > 0
@@ -382,29 +439,97 @@ public sealed class InsightsGetWeeklyHandler(IWeeklyInsightService weeklyInsight
             : null;
         var resultState = insight.HasData ? "Success" : "NoData";
 
+        WeeklyAggregationResult? prevWeekAgg = null;
+        try
+        {
+            prevWeekAgg = await weeklyInsightService.AggregateWeekAsync(
+                context.ChildProfileId.Value, insight.WeekStartDate.AddDays(-7));
+        }
+        catch
+        {
+            // Keep response resilient if previous-week comparison fails
+        }
+
+        string? prevMostCommonMood = prevWeekAgg?.MoodCounts.Count > 0
+            ? prevWeekAgg.MoodCounts.OrderByDescending(kv => kv.Value).First().Key
+            : null;
+
+        var prevComparison = prevWeekAgg is not null
+            ? new Dictionary<string, object?>
+            {
+                ["previousWeekStart"] = prevWeekAgg.WeekStartDate.ToString("yyyy-MM-dd"),
+                ["previousWeekEnd"] = prevWeekAgg.WeekEndDate.ToString("yyyy-MM-dd"),
+                ["previousTotalMoodCheckIns"] = prevWeekAgg.TotalMoodCheckIns,
+                ["moodCheckInDelta"] = insight.TotalMoodCheckIns - prevWeekAgg.TotalMoodCheckIns,
+                ["previousTotalJournalEntries"] = prevWeekAgg.TotalJournalEntries,
+                ["journalEntryDelta"] = insight.TotalJournalEntries - prevWeekAgg.TotalJournalEntries,
+                ["previousTotalRelaxationSessions"] = prevWeekAgg.TotalRelaxationSessions,
+                ["relaxationDelta"] = insight.TotalRelaxationSessions - prevWeekAgg.TotalRelaxationSessions,
+                ["previousMostCommonMood"] = prevMostCommonMood
+            }
+            : null;
+
         var spoken = !insight.HasData
-            ? $"I couldn't find a generated weekly report with wellbeing data for {insight.ChildName} between {insight.WeekStartDate:yyyy-MM-dd} and {insight.WeekEndDate:yyyy-MM-dd} yet."
+            ? $"No mood check-ins or journal entries were recorded for {insight.ChildName} between {insight.WeekStartDate:yyyy-MM-dd} and {insight.WeekEndDate:yyyy-MM-dd} yet."
             : $"I've retrieved {insight.ChildName}'s weekly insights ({insight.WeekStartDate:yyyy-MM-dd} to {insight.WeekEndDate:yyyy-MM-dd}): {insight.Summary}";
+
+        var metrics = new Dictionary<string, object?>
+        {
+            ["totalMoodCheckIns"] = insight.TotalMoodCheckIns,
+            ["totalJournalEntries"] = insight.TotalJournalEntries,
+            ["totalRelaxationSessions"] = insight.TotalRelaxationSessions,
+            ["mostCommonMood"] = mostCommonMood,
+            ["moodCounts"] = insight.MoodCounts,
+            ["journalSentimentCounts"] = insight.JournalSentimentCounts,
+            ["hasData"] = insight.HasData,
+            ["hasSufficientData"] = insight.HasSufficientData,
+            ["isPartialWeek"] = insight.IsPartialWeek
+        };
 
         return new CapabilityExecutionResult
         {
             CapabilityId = CapabilityId,
-            CorrelationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty,
+            CorrelationId = correlationId,
             Status = CapabilityExecutionStatus.Completed,
             SpokenSummary = spoken,
             Data = new Dictionary<string, object?>
             {
+                ["contractVersion"] = "2.0",
                 ["resultState"] = resultState,
                 ["childProfileId"] = context.ChildProfileId.Value,
                 ["childName"] = insight.ChildName,
+                ["resourceType"] = "weekly_insights",
+                ["reportId"] = insight.ReportId,
+                ["periodStart"] = insight.WeekStartDate.ToString("yyyy-MM-dd"),
+                ["periodEnd"] = insight.WeekEndDate.ToString("yyyy-MM-dd"),
                 ["weekStartDate"] = insight.WeekStartDate.ToString("yyyy-MM-dd"),
                 ["weekEndDate"] = insight.WeekEndDate.ToString("yyyy-MM-dd"),
                 ["hasData"] = insight.HasData,
                 ["hasSufficientData"] = insight.HasSufficientData,
+                ["isPartialWeek"] = insight.IsPartialWeek,
                 ["totalMoodCheckIns"] = insight.TotalMoodCheckIns,
+                ["totalJournalEntries"] = insight.TotalJournalEntries,
+                ["totalRelaxationSessions"] = insight.TotalRelaxationSessions,
                 ["mostCommonMood"] = mostCommonMood,
                 ["moodCounts"] = insight.MoodCounts,
+                ["journalSentimentCounts"] = insight.JournalSentimentCounts,
                 ["summary"] = insight.Summary,
+                ["observations"] = insight.Observations,
+                ["areasForSupport"] = insight.AreasForSupport,
+                ["recommendations"] = insight.Recommendations.Select(r => new { activity = r.Activity, reason = r.Reason, activityUrl = r.ActivityUrl }).ToList(),
+                ["findings"] = insight.Findings.Select(f => new
+                {
+                    id = f.Id,
+                    category = f.Category.ToString(),
+                    title = f.Title,
+                    observation = f.Observation,
+                    interpretation = f.Interpretation,
+                    evidenceStrength = f.EvidenceStrength.ToString(),
+                    recommendation = f.Recommendation
+                }).ToList(),
+                ["dataLimitations"] = insight.DataLimitations,
+                ["previousWeekComparison"] = prevComparison,
+                ["metrics"] = metrics,
                 ["routeKey"] = "parent_weekly_insights",
                 ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O"),
                 ["source"] = "WeeklyInsightService"
@@ -413,7 +538,9 @@ public sealed class InsightsGetWeeklyHandler(IWeeklyInsightService weeklyInsight
     }
 }
 
-public sealed class InsightsGetDailySummaryHandler(IDailyWellbeingAnalysisService dailyService) : ICapabilityHandler
+public sealed class InsightsGetDailySummaryHandler(
+    IDailyWellbeingAnalysisService dailyService,
+    ApplicationDbContext? db = null) : ICapabilityHandler
 {
     public string CapabilityId => "insights.get_daily_summary";
 
@@ -422,9 +549,17 @@ public sealed class InsightsGetDailySummaryHandler(IDailyWellbeingAnalysisServic
         CapabilityExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        var correlationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty;
         if (!context.ChildProfileId.HasValue)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, correlationId);
+        }
+
+        var authCheck = await StandardizedReportHelpers.VerifyAuthorizedChildAsync(
+            db, context, context.ChildProfileId.Value, CapabilityId, correlationId, "daily_summary", cancellationToken);
+        if (authCheck.Failure is not null)
+        {
+            return authCheck.Failure;
         }
 
         DateOnly? reportDate = null;
@@ -436,7 +571,7 @@ public sealed class InsightsGetDailySummaryHandler(IDailyWellbeingAnalysisServic
                 return new CapabilityExecutionResult
                 {
                     CapabilityId = CapabilityId,
-                    CorrelationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty,
+                    CorrelationId = correlationId,
                     Status = CapabilityExecutionStatus.ValidationFailed,
                     SpokenSummary = "Please provide a valid date in YYYY-MM-DD format.",
                     Error = new CapabilityExecutionError { Code = "INVALID_DATE", Message = "Invalid date format." }
@@ -451,22 +586,33 @@ public sealed class InsightsGetDailySummaryHandler(IDailyWellbeingAnalysisServic
         var summaryText = report?.ParentSummary?.Summary;
         var hasSummary = !string.IsNullOrWhiteSpace(summaryText);
         var resultState = report is null ? "NotGenerated" : hasSummary ? "Success" : "NoData";
+        var targetDateStr = (report?.ReportDate ?? reportDate ?? ReportingTimeZone.GetToday()).ToString("yyyy-MM-dd");
 
         return new CapabilityExecutionResult
         {
             CapabilityId = CapabilityId,
-            CorrelationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty,
+            CorrelationId = correlationId,
             Status = CapabilityExecutionStatus.Completed,
             SpokenSummary = hasSummary
                 ? $"Daily summary for {report!.ReportDate:yyyy-MM-dd}: {summaryText}"
-                : "No daily wellbeing summary is available for that date yet.",
+                : $"No daily wellbeing summary has been generated for {authCheck.ChildName ?? "your child"} on {targetDateStr} yet.",
             Data = new Dictionary<string, object?>
             {
+                ["contractVersion"] = "2.0",
                 ["resultState"] = resultState,
                 ["childProfileId"] = context.ChildProfileId.Value,
+                ["childName"] = authCheck.ChildName,
+                ["resourceType"] = "daily_summary",
+                ["reportId"] = null,
+                ["periodStart"] = targetDateStr,
+                ["periodEnd"] = targetDateStr,
                 ["hasReport"] = report is not null,
                 ["reportDate"] = report?.ReportDate.ToString("yyyy-MM-dd"),
                 ["summary"] = summaryText,
+                ["metrics"] = new Dictionary<string, object?>
+                {
+                    ["hasReport"] = report is not null
+                },
                 ["routeKey"] = "parent_daily_summary",
                 ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O"),
                 ["source"] = "DailyWellbeingAnalysisService"
@@ -486,11 +632,19 @@ public sealed class MoodGetTrendsHandler(
         CapabilityExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        var correlationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty;
         var childProfileId = context.ChildProfileId
             ?? await CapabilityHandlerHelpers.ResolveChildProfileIdAsync(db, context, cancellationToken);
         if (!childProfileId.HasValue)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, correlationId);
+        }
+
+        var authCheck = await StandardizedReportHelpers.VerifyAuthorizedChildAsync(
+            db, context, childProfileId.Value, CapabilityId, correlationId, "mood_trends", cancellationToken);
+        if (authCheck.Failure is not null)
+        {
+            return authCheck.Failure;
         }
 
         var endDate = ReportingTimeZone.GetToday();
@@ -507,7 +661,7 @@ public sealed class MoodGetTrendsHandler(
 
         if (data is null)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, correlationId);
         }
 
         var moodCounts = data.Mood.CategoryCounts;
@@ -523,17 +677,29 @@ public sealed class MoodGetTrendsHandler(
         return new CapabilityExecutionResult
         {
             CapabilityId = CapabilityId,
-            CorrelationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty,
+            CorrelationId = correlationId,
             Status = CapabilityExecutionStatus.Completed,
             SpokenSummary = summary,
             Data = new Dictionary<string, object?>
             {
+                ["contractVersion"] = "2.0",
                 ["resultState"] = hasData ? "Success" : "NoData",
                 ["childProfileId"] = childProfileId.Value,
                 ["childName"] = childName,
+                ["resourceType"] = "mood_trends",
+                ["reportId"] = null,
+                ["periodStart"] = period.StartDate.ToString("yyyy-MM-dd"),
+                ["periodEnd"] = period.EndDate.ToString("yyyy-MM-dd"),
                 ["totalCheckIns"] = data.Mood.TotalCheckIns,
                 ["mostCommonMood"] = hasData ? mostCommon.Key : null,
                 ["moodCounts"] = moodCounts,
+                ["summary"] = summary,
+                ["metrics"] = new Dictionary<string, object?>
+                {
+                    ["totalCheckIns"] = data.Mood.TotalCheckIns,
+                    ["mostCommonMood"] = hasData ? mostCommon.Key : null,
+                    ["moodCounts"] = moodCounts
+                },
                 ["routeKey"] = string.Equals(context.Role, "Parent", StringComparison.OrdinalIgnoreCase) ? "parent_weekly_insights" : "mood",
                 ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O"),
                 ["source"] = "WellbeingReportDataService"
@@ -542,7 +708,9 @@ public sealed class MoodGetTrendsHandler(
     }
 }
 
-public sealed class ReportsGetLatestHandler(IWellbeingReportDataService reportDataService) : ICapabilityHandler
+public sealed class ReportsGetLatestHandler(
+    IWellbeingReportDataService reportDataService,
+    ApplicationDbContext? db = null) : ICapabilityHandler
 {
     public string CapabilityId => "reports.get_latest";
 
@@ -551,9 +719,17 @@ public sealed class ReportsGetLatestHandler(IWellbeingReportDataService reportDa
         CapabilityExecutionContext context,
         CancellationToken cancellationToken = default)
     {
+        var correlationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty;
         if (!context.ChildProfileId.HasValue)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, correlationId);
+        }
+
+        var authCheck = await StandardizedReportHelpers.VerifyAuthorizedChildAsync(
+            db, context, context.ChildProfileId.Value, CapabilityId, correlationId, "latest_reports", cancellationToken);
+        if (authCheck.Failure is not null)
+        {
+            return authCheck.Failure;
         }
 
         var endDate = ReportingTimeZone.GetToday();
@@ -568,28 +744,48 @@ public sealed class ReportsGetLatestHandler(IWellbeingReportDataService reportDa
 
         if (data is null)
         {
-            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, request.CorrelationId ?? context.CorrelationId);
+            return CapabilityHandlerHelpers.ChildNotFound(CapabilityId, correlationId);
+        }
+
+        Models.AIReport? latestAiReport = null;
+        if (db is not null)
+        {
+            latestAiReport = await db.AIReports
+                .AsNoTracking()
+                .Include(r => r.Assessment)
+                .Where(r => r.Assessment.ChildProfileId == context.ChildProfileId.Value)
+                .OrderByDescending(r => r.GeneratedAt)
+                .FirstOrDefaultAsync(cancellationToken);
         }
 
         var mostCommonMood = data.Mood.CategoryCounts.Count > 0
             ? data.Mood.CategoryCounts.OrderByDescending(kv => kv.Value).First().Key
             : null;
-        var hasAnyData = data.DataCoverage.MoodCheckIns > 0 || data.DataCoverage.Assessments > 0 || data.DataCoverage.RelaxationSessions > 0;
+        var hasAnyData = data.DataCoverage.MoodCheckIns > 0 ||
+                         data.DataCoverage.Assessments > 0 ||
+                         data.DataCoverage.RelaxationSessions > 0 ||
+                         latestAiReport is not null;
         var childName = data.ChildProfile.ChildName;
+        var summaryText = latestAiReport?.Summary ?? (hasAnyData
+            ? $"Rolling 7-day report for {childName}: {data.DataCoverage.MoodCheckIns} mood check-in(s) and {data.DataCoverage.Assessments} assessment(s)."
+            : $"No recent wellbeing report data was found for {childName} in the last 7 days.");
 
         return new CapabilityExecutionResult
         {
             CapabilityId = CapabilityId,
-            CorrelationId = request.CorrelationId ?? context.CorrelationId ?? string.Empty,
+            CorrelationId = correlationId,
             Status = CapabilityExecutionStatus.Completed,
-            SpokenSummary = hasAnyData
-                ? $"Rolling 7-day report for {childName}: {data.DataCoverage.MoodCheckIns} mood check-in(s) and {data.DataCoverage.Assessments} assessment(s)."
-                : $"No recent wellbeing report data was found for {childName} in the last 7 days.",
+            SpokenSummary = summaryText,
             Data = new Dictionary<string, object?>
             {
+                ["contractVersion"] = "2.0",
                 ["resultState"] = hasAnyData ? "Success" : "NoData",
                 ["childProfileId"] = context.ChildProfileId.Value,
                 ["childName"] = childName,
+                ["resourceType"] = "latest_reports",
+                ["reportId"] = latestAiReport?.Id,
+                ["periodStart"] = period.StartDate.ToString("yyyy-MM-dd"),
+                ["periodEnd"] = period.EndDate.ToString("yyyy-MM-dd"),
                 ["windowDays"] = 7,
                 ["moodCheckIns"] = data.DataCoverage.MoodCheckIns,
                 ["mostCommonMood"] = mostCommonMood,
@@ -597,11 +793,93 @@ public sealed class ReportsGetLatestHandler(IWellbeingReportDataService reportDa
                 ["journalEntriesCount"] = data.DataCoverage.JournalEntries,
                 ["assessmentsCount"] = data.DataCoverage.Assessments,
                 ["relaxationSessions"] = data.DataCoverage.RelaxationSessions,
+                ["assessmentOverallPattern"] = latestAiReport?.OverallPattern,
+                ["strengths"] = latestAiReport?.Strengths,
+                ["areasOfConcern"] = latestAiReport?.AreasOfConcern,
+                ["suggestions"] = latestAiReport?.Suggestions,
+                ["summary"] = summaryText,
+                ["metrics"] = new Dictionary<string, object?>
+                {
+                    ["windowDays"] = 7,
+                    ["moodCheckIns"] = data.DataCoverage.MoodCheckIns,
+                    ["mostCommonMood"] = mostCommonMood,
+                    ["moodCounts"] = data.Mood.CategoryCounts,
+                    ["journalEntriesCount"] = data.DataCoverage.JournalEntries,
+                    ["assessmentsCount"] = data.DataCoverage.Assessments,
+                    ["relaxationSessions"] = data.DataCoverage.RelaxationSessions
+                },
                 ["routeKey"] = "parent_report",
                 ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O"),
-                ["source"] = "WellbeingReportDataService"
+                ["source"] = latestAiReport is not null ? "AIReport+WellbeingReportDataService" : "WellbeingReportDataService"
             }
         };
+    }
+}
+
+internal static class StandardizedReportHelpers
+{
+    public static async Task<(string? ChildName, CapabilityExecutionResult? Failure)> VerifyAuthorizedChildAsync(
+        ApplicationDbContext? db,
+        CapabilityExecutionContext context,
+        int childProfileId,
+        string capabilityId,
+        string? correlationId,
+        string resourceType,
+        CancellationToken cancellationToken)
+    {
+        if (db is null) return (null, null);
+
+        var child = await db.ChildProfiles
+            .AsNoTracking()
+            .Where(c => c.Id == childProfileId)
+            .Select(c => new { c.Id, c.ChildName, c.ParentUserId, c.ChildUserId })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (child is null)
+        {
+            return (null, new CapabilityExecutionResult
+            {
+                CapabilityId = capabilityId,
+                CorrelationId = correlationId ?? string.Empty,
+                Status = CapabilityExecutionStatus.Rejected,
+                SpokenSummary = "That child profile was not found.",
+                Error = new CapabilityExecutionError { Code = "CHILD_PROFILE_NOT_FOUND", Message = "Child profile not found." },
+                Data = new Dictionary<string, object?>
+                {
+                    ["contractVersion"] = "2.0",
+                    ["resultState"] = "InvalidChild",
+                    ["childProfileId"] = childProfileId,
+                    ["resourceType"] = resourceType,
+                    ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O")
+                }
+            });
+        }
+
+        var authorized = string.Equals(context.Role, "Parent", StringComparison.OrdinalIgnoreCase)
+            ? string.Equals(child.ParentUserId, context.UserId, StringComparison.Ordinal)
+            : string.Equals(child.ChildUserId, context.UserId, StringComparison.Ordinal);
+
+        if (!authorized)
+        {
+            return (null, new CapabilityExecutionResult
+            {
+                CapabilityId = capabilityId,
+                CorrelationId = correlationId ?? string.Empty,
+                Status = CapabilityExecutionStatus.Rejected,
+                SpokenSummary = "You are not authorized to access that child's data.",
+                Error = new CapabilityExecutionError { Code = "UNAUTHORIZED", Message = "Unauthorized child profile access." },
+                Data = new Dictionary<string, object?>
+                {
+                    ["contractVersion"] = "2.0",
+                    ["resultState"] = "Unauthorized",
+                    ["childProfileId"] = childProfileId,
+                    ["resourceType"] = resourceType,
+                    ["retrievedAtUtc"] = DateTime.UtcNow.ToString("O")
+                }
+            });
+        }
+
+        return (child.ChildName, null);
     }
 }
 

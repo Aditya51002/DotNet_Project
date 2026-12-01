@@ -69,6 +69,9 @@ public class ChildController(
 
     public IActionResult MoodCheckIn() => View("~/Views/Child/MoodCheckIn.cshtml");
 
+    [HttpGet("/Child/Mood")]
+    public IActionResult Mood() => MoodCheckIn();
+
     public async Task<IActionResult> Assessment([FromServices] DotNet_Project.Services.IGeminiAiService geminiService)
     {
         var profile = await User.GetCurrentChildProfileAsync(db, userManager);
@@ -104,6 +107,9 @@ public class ChildController(
     public IActionResult Grounding() => View("~/Views/Child/Grounding.cshtml");
 
     public IActionResult Affirmations() => View("~/Views/Child/Affirmations.cshtml");
+
+    [HttpGet("/Child/Insights")]
+    public Task<IActionResult> Insights(string? date = null) => DailyInsights(date);
 
     [HttpGet]
     public async Task<IActionResult> DailyInsights(string? date = null)

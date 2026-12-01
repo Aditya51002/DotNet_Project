@@ -25,7 +25,8 @@ public class CapabilitiesController(
     IOptions<LiveKitOptions> liveKitOptions,
     IConfiguration configuration,
     IWorkflowPersistenceService? workflowPersistence = null,
-    CapabilityObservabilityMetrics? metrics = null) : ControllerBase
+    CapabilityObservabilityMetrics? metrics = null,
+    IWorkerExecutionTokenService? executionTokenService = null) : ControllerBase
 {
     [HttpGet("")]
     [Authorize(Roles = "Parent,Child")]
@@ -161,18 +162,58 @@ public class CapabilitiesController(
         if (auth.IsServiceCall)
         {
             if (string.IsNullOrWhiteSpace(request.SessionId))
-                return BadRequest(ApiErrorResponse.WithError("SessionId is required for service workflow calls."));
-            var session = await sessionService.GetAuthorizedSessionAsync(request.SessionId, null, isServiceCall: true, cancellationToken);
-            if (session is null) return NotFound(ApiErrorResponse.WithError("Voice session not found or access denied."));
+            {
+                var grant = TryResolveExecutionGrant();
+                if (grant is null)
+                {
+                    return Request.Headers.ContainsKey("X-MindCare-Execution-Token")
+                        ? Unauthorized(ApiErrorResponse.WithError("Invalid or expired worker execution token."))
+                        : BadRequest(ApiErrorResponse.WithError("SessionId is required for service workflow calls."));
+                }
 
-            var sessionUser = await userManager.FindByIdAsync(session.UserId);
-            var roles = sessionUser is null ? [] : await userManager.GetRolesAsync(sessionUser);
-            role = roles.Contains("Parent", StringComparer.OrdinalIgnoreCase) ? "Parent"
-                : roles.Contains("Child", StringComparer.OrdinalIgnoreCase) ? "Child"
-                : (string.Equals(session.VoiceMode, VoiceModes.ParentBuddy, StringComparison.OrdinalIgnoreCase) ? "Parent" : "Child");
-            userId = session.UserId;
-            buddyMode = session.VoiceMode;
-            childProfileId ??= session.ChildProfileId;
+                var grantUser = await userManager.FindByIdAsync(grant.UserId);
+                if (grantUser is null)
+                {
+                    return Unauthorized(ApiErrorResponse.WithError("Authenticated execution user not found."));
+                }
+
+                var grantRoles = await userManager.GetRolesAsync(grantUser);
+                role = grantRoles.Contains("Parent", StringComparer.OrdinalIgnoreCase) ? "Parent"
+                    : grantRoles.Contains("Child", StringComparer.OrdinalIgnoreCase) ? "Child"
+                    : grant.Role;
+                userId = grant.UserId;
+                buddyMode = role == "Parent" ? VoiceModes.ParentBuddy : VoiceModes.ChildBuddy;
+                childProfileId ??= grant.ChildProfileId;
+                request.SessionId = grant.ConversationId;
+            }
+            else
+            {
+                var session = await sessionService.GetAuthorizedSessionAsync(request.SessionId, null, isServiceCall: true, cancellationToken);
+                if (session is null && TryResolveExecutionGrant() is { } grant && string.Equals(grant.ConversationId, request.SessionId, StringComparison.Ordinal))
+                {
+                    var grantUser = await userManager.FindByIdAsync(grant.UserId);
+                    var grantRoles = grantUser is null ? [] : await userManager.GetRolesAsync(grantUser);
+                    role = grantRoles.Contains("Parent", StringComparer.OrdinalIgnoreCase) ? "Parent"
+                        : grantRoles.Contains("Child", StringComparer.OrdinalIgnoreCase) ? "Child"
+                        : grant.Role;
+                    userId = grant.UserId;
+                    buddyMode = role == "Parent" ? VoiceModes.ParentBuddy : VoiceModes.ChildBuddy;
+                    childProfileId ??= grant.ChildProfileId;
+                }
+                else
+                {
+                    if (session is null) return NotFound(ApiErrorResponse.WithError("Voice session not found or access denied."));
+
+                    var sessionUser = await userManager.FindByIdAsync(session.UserId);
+                    var roles = sessionUser is null ? [] : await userManager.GetRolesAsync(sessionUser);
+                    role = roles.Contains("Parent", StringComparer.OrdinalIgnoreCase) ? "Parent"
+                        : roles.Contains("Child", StringComparer.OrdinalIgnoreCase) ? "Child"
+                        : (string.Equals(session.VoiceMode, VoiceModes.ParentBuddy, StringComparison.OrdinalIgnoreCase) ? "Parent" : "Child");
+                    userId = session.UserId;
+                    buddyMode = session.VoiceMode;
+                    childProfileId ??= session.ChildProfileId;
+                }
+            }
         }
         else
         {
@@ -202,10 +243,29 @@ public class CapabilitiesController(
         if (auth.IsServiceCall)
         {
             if (string.IsNullOrWhiteSpace(sessionId))
-                return BadRequest(ApiErrorResponse.WithError("sessionId is required for service workflow lookup."));
-            var session = await sessionService.GetAuthorizedSessionAsync(sessionId, null, isServiceCall: true, cancellationToken);
-            if (session is null) return NotFound();
-            userId = session.UserId;
+            {
+                var grant = TryResolveExecutionGrant();
+                if (grant is null)
+                {
+                    return Request.Headers.ContainsKey("X-MindCare-Execution-Token")
+                        ? Unauthorized(ApiErrorResponse.WithError("Invalid or expired worker execution token."))
+                        : BadRequest(ApiErrorResponse.WithError("sessionId is required for service workflow lookup."));
+                }
+                userId = grant.UserId;
+            }
+            else
+            {
+                var session = await sessionService.GetAuthorizedSessionAsync(sessionId, null, isServiceCall: true, cancellationToken);
+                if (session is null && TryResolveExecutionGrant() is { } grant && string.Equals(grant.ConversationId, sessionId, StringComparison.Ordinal))
+                {
+                    userId = grant.UserId;
+                }
+                else
+                {
+                    if (session is null) return NotFound();
+                    userId = session.UserId;
+                }
+            }
         }
 
         var wf = await workflowPersistence.GetAsync(workflowId, userId ?? string.Empty, cancellationToken);
@@ -276,6 +336,17 @@ public class CapabilitiesController(
         }
 
         return (false, userManager.GetUserId(User), null);
+    }
+
+    private WorkerExecutionGrant? TryResolveExecutionGrant()
+    {
+        if (executionTokenService is null ||
+            !Request.Headers.TryGetValue("X-MindCare-Execution-Token", out var execToken))
+        {
+            return null;
+        }
+
+        return executionTokenService.ValidateToken(execToken.ToString());
     }
 
     private static bool FixedTimeEquals(string a, string b)

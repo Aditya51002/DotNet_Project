@@ -270,7 +270,7 @@ public sealed class CapabilityRegistry : ICapabilityRegistry
                     Name = "routeKey",
                     Type = CapabilityParameterType.Enum,
                     Required = true,
-                    AllowedValues = ["child_dashboard", "journal", "mood", "assessment", "child_insights", "relaxation", "parent_dashboard", "parent_weekly_insights", "parent_daily_summary", "parent_report", "parent_assessment_history", "parent_buddy"]
+                    AllowedValues = ["child_dashboard", "journal", "mood", "child_mood_checkin", "assessment", "child_insights", "child_daily_insights", "relaxation", "child_buddy", "child_voice_buddy", "parent_dashboard", "parent_weekly_insights", "parent_daily_summary", "parent_report", "parent_assessment_history", "parent_buddy", "parent_voice_buddy", "parent_child_details"]
                 },
                 new CapabilityParameterDefinition { Name = "childProfileId", Type = CapabilityParameterType.Integer, Required = false, MinValue = 1 },
                 new CapabilityParameterDefinition { Name = "childName", Type = CapabilityParameterType.String, Required = false, MaxLength = 100 }

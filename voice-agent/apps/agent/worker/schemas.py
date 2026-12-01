@@ -19,6 +19,49 @@ class IntentType(str, Enum):
     UNKNOWN = "unknown"
 
 
+class RoutingCategory(str, Enum):
+    APPLICATION_SPECIFIC = "application_specific"
+    ORDINARY_CONVERSATION = "ordinary_conversation"
+    SAFETY_CRITICAL = "safety_critical"
+    UNSUPPORTED = "unsupported"
+
+
+class RoutingStatus(str, Enum):
+    EXECUTED = "executed"
+    CLARIFICATION_REQUIRED = "clarification_required"
+    APPROVAL_REQUIRED = "approval_required"
+    EXECUTION_FAILED = "execution_failed"
+    WORKER_UNAVAILABLE = "worker_unavailable"
+    UNSUPPORTED = "unsupported"
+    ORDINARY_CHAT = "ordinary_chat"
+    SAFETY_BLOCKED = "safety_blocked"
+
+
+class NavigationMetadata(BaseModel):
+    route: str
+    route_key: str | None = None
+    child_profile_id: int | None = None
+    task_id: str | None = None
+    conversation_id: str | None = None
+    correlation_id: str | None = None
+    requires_confirmation: bool = True
+
+
+class EvidenceRecord(BaseModel):
+    conversation_id: str = ""
+    child_profile_id: int | None = None
+    child_name: str = ""
+    capability_id: str
+    report_id: int | None = None
+    report_type: str = ""
+    date_range: str | None = None
+    retrieved_at_utc: str | None = None
+    result_state: str = "Success"
+    structured_data: dict[str, Any] = Field(default_factory=dict)
+    human_summary: str = ""
+    source_provenance: str = ""
+
+
 class TaskStatus(str, Enum):
     RECEIVED = "received"
     UNDERSTANDING = "understanding"
@@ -40,8 +83,11 @@ class LinkedChildContext(BaseModel):
 class LastReportContext(BaseModel):
     resource_type: str = ""
     resource_id: int | None = None
+    report_id: int | None = None
     child_profile_id: int
     child_name: str = ""
+    result_state: str = "Success"
+    source: str | None = None
     period_start: str | None = None
     period_end: str | None = None
     route_key: str | None = None
@@ -58,6 +104,7 @@ class PendingClarificationContext(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
     missing_information: list[str] = Field(default_factory=list)
     question: str = ""
+    created_at_utc: str | None = None
 
 
 class ConversationContextModel(BaseModel):
@@ -66,9 +113,12 @@ class ConversationContextModel(BaseModel):
     active_child_name: str | None = None
     last_capability_id: str | None = None
     last_route_key: str | None = None
+    last_navigated_route: str | None = None
+    navigation_confirmed_at_utc: str | None = None
     last_report: LastReportContext | None = None
     pending_clarification: PendingClarificationContext | None = None
     pending_approval_task_id: str | None = None
+    is_ended: bool = False
     recent_history: list[dict[str, str]] = Field(default_factory=list)
 
 
@@ -80,10 +130,12 @@ class AuthenticatedUserContext(BaseModel):
     parent_name: str | None = None
     linked_children: list[LinkedChildContext] = Field(default_factory=list)
     conversation_context: ConversationContextModel | None = None
+    execution_token: str | None = None
 
 
 class MainAgentRequest(BaseModel):
     request_id: str
+    correlation_id: str | None = None
     input_text: str
     input_source: Literal["chat", "voice"]
     conversation_id: str | None = None
@@ -111,6 +163,7 @@ class CapabilitySpec(BaseModel):
     description: str = ""
     allowed_roles: list[str] = Field(default_factory=list)
     required_parameters: list[str] = Field(default_factory=list)
+    allowed_parameters: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
     is_enabled: bool = True
     risk_level: str = "Low"
